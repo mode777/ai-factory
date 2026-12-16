@@ -1,0 +1,321 @@
+name: Factory / Archive
+
+on:
+  pull_request:
+    types: [closed]
+  workflow_dispatch:
+    inputs:
+      impl_pr:
+        description: Number of a merged implementation PR to archive manually
+        required: true
+        type: string
+
+permissions:
+  contents: write
+  issues: write
+  pull-requests: write
+  statuses: write
+
+concurrency:
+  group: factory-archive-${{ github.event.pull_request.number || inputs.impl_pr }}
+  cancel-in-progress: false
+
+jobs:
+  archive:
+    name: Archivist
+    if: >-
+      ${{
+        contains(format(',{0},{1},', github.repository_owner, vars.FACTORY_APPROVERS), format(',{0},', github.event.sender.login)) &&
+        (
+          (github.event_name == 'pull_request' && github.event.pull_request.merged == true && startsWith(github.event.pull_request.head.ref, 'factory/impl/issue-')) ||
+          github.event_name == 'workflow_dispatch'
+        )
+      }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Resolve implementation merge context
+        id: prmeta
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          INPUT_PR: ${{ inputs.impl_pr }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            head_ref="$EVENT_HEAD_REF"
+          else
+            head_ref=$(gh pr view "$INPUT_PR" --repo "$GITHUB_REPOSITORY" --json headRefName --jq .headRefName)
+          fi
+          issue="${head_ref#factory/impl/issue-}"
+          if ! [[ "$issue" =~ ^[0-9]+$ ]]; then
+            echo "PR branch is not a factory implementation branch: $head_ref" >&2
+            exit 1
+          fi
+          echo "issue_number=$issue" >> "$GITHUB_OUTPUT"
+
+      - name: Check out default branch
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 24
+
+      - name: Install OpenCode and OpenSpec CLIs
+        run: npm install --global @opencode/cli@2.5.1 @fission-ai/openspec@2.4.1
+
+      - name: Resolve OpenSpec change and issue
+        id: context
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE_NUMBER: ${{ steps.prmeta.outputs.issue_number }}
+        run: |
+          set -euo pipefail
+          mapfile -t changes < <(
+            find openspec/changes -mindepth 1 -maxdepth 1 -type d -name "issue-${ISSUE_NUMBER}-*" -printf '%f\n' | sort
+          )
+          if [ "${#changes[@]}" -ne 1 ]; then
+            echo "Expected exactly one active OpenSpec change for issue #${ISSUE_NUMBER}, found ${#changes[@]}." >&2
+            printf '%s\n' "${changes[@]}" >&2
+            exit 1
+          fi
+          change_id="${changes[0]}"
+          echo "change_id=$change_id" >> "$GITHUB_OUTPUT"
+          echo "branch=factory/archive/issue-${ISSUE_NUMBER}" >> "$GITHUB_OUTPUT"
+          gh issue view "$ISSUE_NUMBER" --repo "$GITHUB_REPOSITORY" --json title --jq .title > "$RUNNER_TEMP/issue-title.txt"
+
+      - name: Prepare archive branch
+        if: ${{ steps.prmeta.outputs.issue_number != '' }}
+        env:
+          BRANCH: ${{ steps.context.outputs.branch }}
+        run: |
+          set -euo pipefail
+          git switch -C "$BRANCH" origin/main
+
+      - name: Mark issue as archiving
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE_NUMBER: ${{ steps.prmeta.outputs.issue_number }}
+        run: |
+          python3 scripts/factory/set_state.py \
+            --issue "$ISSUE_NUMBER" \
+            --state archive
+
+      - name: Verify OpenSpec tasks are complete
+        env:
+          CHANGE_ID: ${{ steps.context.outputs.change_id }}
+        run: |
+          set -euo pipefail
+          openspec list --json > "$RUNNER_TEMP/changes.json"
+          python3 - "$CHANGE_ID" "$RUNNER_TEMP/changes.json" <<'PY'
+          import json
+          import sys
+          change_id, list_path = sys.argv[1], sys.argv[2]
+          data = json.load(open(list_path, encoding="utf-8"))
+          matches = [c for c in data.get("changes", []) if c.get("name") == change_id]
+          if len(matches) != 1:
+              raise SystemExit(f"Expected one OpenSpec change named {change_id}, found {len(matches)}")
+          total = int(matches[0].get("totalTasks", 0))
+          completed = int(matches[0].get("completedTasks", 0))
+          if total <= 0 or completed != total:
+              raise SystemExit(f"Cannot archive {change_id}: tasks incomplete ({completed}/{total})")
+          print(f"All {completed}/{total} OpenSpec tasks are complete.")
+          PY
+
+      - name: Archive change with OpenSpec CLI
+        env:
+          CHANGE_ID: ${{ steps.context.outputs.change_id }}
+        run: |
+          set -euo pipefail
+          openspec archive "$CHANGE_ID" -y > "$RUNNER_TEMP/archive.log" 2>&1
+          cat "$RUNNER_TEMP/archive.log"
+
+      - name: Build archivist prompt
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE_NUMBER: ${{ steps.prmeta.outputs.issue_number }}
+          CHANGE_ID: ${{ steps.context.outputs.change_id }}
+        run: |
+          python3 scripts/factory/build_prompt.py \
+            --role archivist \
+            --issue "$ISSUE_NUMBER" \
+            --change-id "$CHANGE_ID" \
+            --output "$RUNNER_TEMP/prompt.md"
+
+      - name: Run OpenCode archivist verification
+        id: run
+        env:
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+        run: |
+          set +e
+          opencode run --standalone --auto \
+            --agent factory-archivist \
+            --model opencode-go/deepseek-v4.1-flash \
+            "$(cat "$RUNNER_TEMP/prompt.md")" \
+            > "$RUNNER_TEMP/response.md" 2> "$RUNNER_TEMP/error.log"
+          status=$?
+          echo "exit_code=$status" >> "$GITHUB_OUTPUT"
+          if [ "$status" -ne 0 ]; then
+            echo "::warning::Archivist verification agent exited with code $status; continuing with the deterministic CLI archive result."
+          fi
+          exit 0
+
+      - name: Validate archive result
+        env:
+          CHANGE_ID: ${{ steps.context.outputs.change_id }}
+        run: |
+          set -euo pipefail
+          if [ -d "openspec/changes/$CHANGE_ID" ]; then
+            echo "OpenSpec change $CHANGE_ID is still active after archive." >&2
+            exit 1
+          fi
+          if ! find openspec/changes/archive -mindepth 1 -maxdepth 1 -type d -name "*-${CHANGE_ID}" | grep -q .; then
+            echo "No archived directory matching *-${CHANGE_ID} was found." >&2
+            exit 1
+          fi
+          python3 scripts/factory/check_scope.py \
+            --role archivist \
+            --change-id "$CHANGE_ID"
+          openspec validate --specs --strict
+          openspec validate --archived --strict
+
+      - name: Push archive branch, open PR, and publish gate
+        id: publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE_NUMBER: ${{ steps.prmeta.outputs.issue_number }}
+          CHANGE_ID: ${{ steps.context.outputs.change_id }}
+          BRANCH: ${{ steps.context.outputs.branch }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "archive: issue #${ISSUE_NUMBER}" -m "Archive OpenSpec change ${CHANGE_ID}"
+          gh auth setup-git
+          git push --force origin "HEAD:${BRANCH}"
+          head_sha=$(git rev-parse HEAD)
+
+          pr_title="archive: #${ISSUE_NUMBER} ${CHANGE_ID}"
+          pr_body_path="$RUNNER_TEMP/pr-body.md"
+          cat > "$pr_body_path" <<EOF
+          ## Archive OpenSpec change for #${ISSUE_NUMBER}
+
+          Change archived: \`${CHANGE_ID}\`
+
+          This PR syncs the change's delta specs into \`openspec/specs/\` and moves the completed change into \`openspec/changes/archive/\`.
+
+          Refs #${ISSUE_NUMBER}
+          EOF
+
+          pr_number=$(gh pr list \
+            --repo "$GITHUB_REPOSITORY" \
+            --head "$BRANCH" \
+            --state open \
+            --json number \
+            --jq '.[0].number // empty')
+          if [ -n "$pr_number" ]; then
+            gh pr edit "$pr_number" \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "$pr_title" \
+              --body-file "$pr_body_path"
+          else
+            gh pr create \
+              --repo "$GITHUB_REPOSITORY" \
+              --base main \
+              --head "$BRANCH" \
+              --title "$pr_title" \
+              --body-file "$pr_body_path" >/dev/null
+            pr_number=$(gh pr list \
+              --repo "$GITHUB_REPOSITORY" \
+              --head "$BRANCH" \
+              --state open \
+              --json number \
+              --jq '.[0].number // empty')
+          fi
+          if [ -z "$pr_number" ]; then
+            echo "Could not create or find archive PR." >&2
+            exit 1
+          fi
+          echo "pr_number=$pr_number" >> "$GITHUB_OUTPUT"
+
+          gh api \
+            -X POST \
+            "repos/$GITHUB_REPOSITORY/statuses/$head_sha" \
+            -f state=success \
+            -f context=factory/gate \
+            -f description="OpenSpec archive validated; awaiting human review" \
+            -f "target_url=https://github.com/$GITHUB_REPOSITORY/pull/$pr_number" >/dev/null
+
+          {
+            echo "### Archive PR opened"
+            echo
+            echo "- Archived change: \`${CHANGE_ID}\`"
+            echo "- PR: https://github.com/${GITHUB_REPOSITORY}/pull/${pr_number}"
+            echo
+            if [ -s "$RUNNER_TEMP/response.md" ]; then
+              cat "$RUNNER_TEMP/response.md"
+            else
+              echo "Archived with \`openspec archive ${CHANGE_ID} -y\`."
+              echo
+              echo '```text'
+              cat "$RUNNER_TEMP/archive.log"
+              echo '```'
+            fi
+          } > "$RUNNER_TEMP/comment.md"
+          python3 scripts/factory/post_comment.py \
+            --issue "$ISSUE_NUMBER" \
+            --body-file "$RUNNER_TEMP/comment.md"
+
+      - name: Report failure and block issue
+        if: ${{ always() && steps.prmeta.outputs.issue_number != '' && failure() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE_NUMBER: ${{ steps.prmeta.outputs.issue_number }}
+          EXIT_CODE: ${{ steps.run.outputs.exit_code }}
+        run: |
+          set +e
+          {
+            echo "### Factory Archivist failed"
+            echo
+            echo "Archiving for issue #${ISSUE_NUMBER} did not complete (agent exit code: \`${EXIT_CODE:-unknown}\`)."
+            if [ -s "$RUNNER_TEMP/archive.log" ]; then
+              echo
+              echo "<details><summary>OpenSpec archive output</summary>"
+              echo
+              echo '```text'
+              tail -c 4000 "$RUNNER_TEMP/archive.log"
+              echo
+              echo '```'
+              echo
+              echo "</details>"
+            fi
+            if [ -s "$RUNNER_TEMP/error.log" ]; then
+              echo
+              echo "<details><summary>Error output</summary>"
+              echo
+              echo '```text'
+              tail -c 4000 "$RUNNER_TEMP/error.log"
+              echo
+              echo '```'
+              echo
+              echo "</details>"
+            fi
+            if [ -n "${GITHUB_SERVER_URL:-}" ] && [ -n "${GITHUB_RUN_ID:-}" ]; then
+              echo
+              echo "Workflow run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+            fi
+          } > "$RUNNER_TEMP/failure.md"
+          python3 scripts/factory/post_comment.py \
+            --issue "$ISSUE_NUMBER" \
+            --body-file "$RUNNER_TEMP/failure.md" || true
+          python3 scripts/factory/set_state.py \
+            --issue "$ISSUE_NUMBER" \
+            --state blocked || true
+          exit 1

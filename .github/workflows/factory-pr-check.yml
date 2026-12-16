@@ -1,0 +1,175 @@
+name: Factory / PR Check
+
+on:
+  pull_request:
+    types: [synchronize, ready_for_review]
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: Pull request number to validate manually
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  issues: read
+  pull-requests: read
+  statuses: write
+
+concurrency:
+  group: factory-pr-check-${{ github.event.pull_request.number || inputs.pr_number }}
+  cancel-in-progress: true
+
+jobs:
+  gate:
+    name: Deterministic PR gate
+    if: >-
+      ${{
+        github.event_name == 'workflow_dispatch' ||
+        github.event.pull_request.head.repo.full_name == github.repository
+      }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Resolve pull request metadata
+        id: pr
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr_number }}
+        run: |
+          set -euo pipefail
+          data=$(gh pr view "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --json headRefName,headRefOid,baseRefName,url)
+          head_ref=$(printf '%s' "$data" | jq -r .headRefName)
+          head_sha=$(printf '%s' "$data" | jq -r .headRefOid)
+          base_ref=$(printf '%s' "$data" | jq -r .baseRefName)
+          pr_url=$(printf '%s' "$data" | jq -r .url)
+          echo "number=$PR_NUMBER" >> "$GITHUB_OUTPUT"
+          echo "head_ref=$head_ref" >> "$GITHUB_OUTPUT"
+          echo "head_sha=$head_sha" >> "$GITHUB_OUTPUT"
+          echo "base_ref=$base_ref" >> "$GITHUB_OUTPUT"
+          echo "url=$pr_url" >> "$GITHUB_OUTPUT"
+
+      - name: Check out pull request head
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ steps.pr.outputs.head_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Fetch base branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_REF: ${{ steps.pr.outputs.base_ref }}
+        run: |
+          set -euo pipefail
+          gh auth setup-git
+          git fetch origin "$BASE_REF"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 24
+
+      - name: Install OpenSpec CLI
+        run: npm install --global @fission-ai/openspec@2.4.1
+
+      - name: Run deterministic checks
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_REF: ${{ steps.pr.outputs.head_ref }}
+          BASE_REF: ${{ steps.pr.outputs.base_ref }}
+        run: |
+          set +e
+          ok=true
+          log="$RUNNER_TEMP/checks.log"
+          : > "$log"
+          base="origin/$BASE_REF"
+          run_check() {
+            echo "" >> "$log"
+            echo "\$ $*" >> "$log"
+            "$@" >> "$log" 2>&1
+            rc=$?
+            echo "exit=$rc" >> "$log"
+            if [ "$rc" -ne 0 ]; then ok=false; fi
+          }
+
+          case "$HEAD_REF" in
+            factory/spec/issue-*)
+              issue="${HEAD_REF#factory/spec/issue-}"
+              mapfile -t changes < <(find openspec/changes -mindepth 1 -maxdepth 1 -type d -name "issue-${issue}-*" -printf '%f\n' | sort)
+              if [ "${#changes[@]}" -ne 1 ]; then
+                echo "Expected one OpenSpec change for issue #${issue}, found ${#changes[@]}." >> "$log"
+                ok=false
+              else
+                cid="${changes[0]}"
+                run_check python3 scripts/factory/check_scope.py --role planner --change-id "$cid" --against "$base"
+                run_check openspec validate "$cid" --strict
+              fi
+              ;;
+            factory/impl/issue-*)
+              issue="${HEAD_REF#factory/impl/issue-}"
+              mapfile -t changes < <(find openspec/changes -mindepth 1 -maxdepth 1 -type d -name "issue-${issue}-*" -printf '%f\n' | sort)
+              if [ "${#changes[@]}" -ne 1 ]; then
+                echo "Expected one OpenSpec change for issue #${issue}, found ${#changes[@]}." >> "$log"
+                ok=false
+              else
+                cid="${changes[0]}"
+                issue_labels=$(gh issue view "$issue" --repo "$GITHUB_REPOSITORY" --json labels --jq '.labels[].name')
+                if ! printf '%s\n' "$issue_labels" | grep -qx 'factory:review'; then
+                  echo "Issue #${issue} is not at factory:review; AI verification has not passed." >> "$log"
+                  ok=false
+                fi
+                run_check python3 scripts/factory/check_scope.py --role builder --change-id "$cid" --against "$base"
+                run_check bash scripts/factory/checks.sh
+                run_check openspec validate "$cid" --strict
+              fi
+              ;;
+            factory/archive/issue-*)
+              issue="${HEAD_REF#factory/archive/issue-}"
+              archived=$(find openspec/changes/archive -mindepth 1 -maxdepth 1 -type d -name "*-issue-${issue}-*" -printf '%f\n' | sort | head -n 1)
+              if [ -z "$archived" ]; then
+                echo "No archived OpenSpec change found for issue #${issue}." >> "$log"
+                ok=false
+              else
+                cid=$(printf '%s' "$archived" | sed -E 's/^[0-9]{4}-[0-9]{2}-[0-9]{2}-//')
+                run_check python3 scripts/factory/check_scope.py --role archivist --change-id "$cid" --against "$base"
+                run_check openspec validate --specs --strict
+                run_check openspec validate --archived --strict
+              fi
+              ;;
+            *)
+              run_check bash scripts/factory/checks.sh
+              ;;
+          esac
+
+          cat "$log"
+          echo "ok=$ok" >> "$GITHUB_OUTPUT"
+          exit 0
+
+      - name: Publish factory/gate status
+        if: ${{ always() && steps.pr.outputs.head_sha != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
+          CHECK_OK: ${{ steps.check.outputs.ok }}
+        run: |
+          set -euo pipefail
+          if [ "$CHECK_OK" = "true" ]; then
+            state=success
+            description="Deterministic factory checks passed"
+          else
+            state=failure
+            description="Deterministic factory checks failed"
+          fi
+          gh api \
+            -X POST \
+            "repos/$GITHUB_REPOSITORY/statuses/$HEAD_SHA" \
+            -f "state=$state" \
+            -f context=factory/gate \
+            -f "description=$description" \
+            -f "target_url=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" >/dev/null
+
+      - name: Fail when checks failed
+        if: ${{ steps.check.outputs.ok != 'true' }}
+        run: exit 1

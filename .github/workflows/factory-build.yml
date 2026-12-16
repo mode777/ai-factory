@@ -1,0 +1,98 @@
+name: Factory / Build and Verify
+
+on:
+  pull_request:
+    types: [closed]
+  workflow_dispatch:
+    inputs:
+      spec_pr:
+        description: Number of a merged spec PR to rebuild manually
+        required: true
+        type: string
+
+permissions:
+  contents: write
+  issues: write
+  pull-requests: write
+  statuses: write
+
+concurrency:
+  group: factory-build-${{ github.event.pull_request.number || inputs.spec_pr }}
+  cancel-in-progress: false
+
+jobs:
+  build-verify:
+    name: Builder and Verifier
+    if: >-
+      ${{
+        contains(format(',{0},{1},', github.repository_owner, vars.FACTORY_APPROVERS), format(',{0},', github.event.sender.login)) &&
+        (
+          (github.event_name == 'pull_request' && github.event.pull_request.merged == true && startsWith(github.event.pull_request.head.ref, 'factory/spec/issue-')) ||
+          github.event_name == 'workflow_dispatch'
+        )
+      }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Resolve spec PR head ref
+        id: prmeta
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          INPUT_PR: ${{ inputs.spec_pr }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            head_ref="$EVENT_HEAD_REF"
+          else
+            head_ref=$(gh pr view "$INPUT_PR" --repo "$GITHUB_REPOSITORY" --json headRefName --jq .headRefName)
+          fi
+          issue="${head_ref#factory/spec/issue-}"
+          if ! [[ "$issue" =~ ^[0-9]+$ ]]; then
+            echo "Spec PR branch is not a factory spec branch: $head_ref" >&2
+            exit 1
+          fi
+          echo "issue_number=$issue" >> "$GITHUB_OUTPUT"
+
+      - name: Check out default branch
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 24
+
+      - name: Install OpenCode and OpenSpec CLIs
+        run: npm install --global @opencode/cli@2.5.1 @fission-ai/openspec@2.4.1
+
+      - name: Resolve OpenSpec change
+        id: context
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE_NUMBER: ${{ steps.prmeta.outputs.issue_number }}
+        run: |
+          set -euo pipefail
+          mapfile -t changes < <(
+            find openspec/changes -mindepth 1 -maxdepth 1 -type d -name "issue-${ISSUE_NUMBER}-*" -printf '%f\n' | sort
+          )
+          if [ "${#changes[@]}" -ne 1 ]; then
+            echo "Expected exactly one OpenSpec change for issue #${ISSUE_NUMBER}, found ${#changes[@]}." >&2
+            printf '%s\n' "${changes[@]}" >&2
+            exit 1
+          fi
+          echo "change_id=${changes[0]}" >> "$GITHUB_OUTPUT"
+          echo "branch=factory/impl/issue-${ISSUE_NUMBER}" >> "$GITHUB_OUTPUT"
+
+      - name: Run Builder and Verifier loop
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+          ISSUE_NUMBER: ${{ steps.prmeta.outputs.issue_number }}
+          CHANGE_ID: ${{ steps.context.outputs.change_id }}
+          BRANCH: ${{ steps.context.outputs.branch }}
+        run: python3 scripts/factory/build_loop.py

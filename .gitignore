@@ -1,0 +1,13 @@
+# Keep local and generated junk out of commits.
+
+node_modules/
+__pycache__/
+*.pyc
+.DS_Store
+*.log
+coverage/
+.playwright/
+dist/
+build/
+.env
+.env.*

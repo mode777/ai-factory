@@ -1,0 +1,22 @@
+schema: spec-driven
+skillsScope: project
+context: |
+  This repository uses the lightweight GitHub AI factory (from the ai-factory
+  template) to plan, build, verify, and archive changes through OpenSpec.
+
+  Define project-specific context here so Clarifier, Planner, Builder, and Verifier
+  understand the codebase, conventions, and test commands. Deterministic project
+  checks live in `scripts/factory/checks.sh`.
+
+  Baseline capabilities live under `openspec/specs/`. Factory files live in
+  `.github/`, `.opencode/`, `.agents/`, and `scripts/factory/`; implementation
+  changes must not modify them unless the human-authored issue explicitly asks to
+  change the factory itself.
+
+rules:
+  proposal:
+    - Keep proposals concise and state clear non-goals.
+  specs:
+    - Every requirement must include at least one scenario with WHEN/THEN outcomes.
+  tasks:
+    - Use checkbox tasks and keep each task small enough to verify.
