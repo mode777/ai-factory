@@ -331,7 +331,7 @@ jobs:
             echo "Review and approve the Archive PR, then merge it to finalize the issue:"
             echo "- PR: https://github.com/${GITHUB_REPOSITORY}/pull/${pr_number}"
             echo "- Required check: \`factory/gate\`"
-            echo "- Merging moves the issue to \`factory:done\`, posts the completion summary, and leaves the issue open for the maintainer to close explicitly."
+            echo "- Merging moves the issue to \`factory:done\`, posts the completion summary, and closes the issue."
             echo
             if [ -s "$RUNNER_TEMP/validation.md" ]; then
               cat "$RUNNER_TEMP/validation.md"

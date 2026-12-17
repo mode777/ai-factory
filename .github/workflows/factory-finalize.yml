@@ -39,7 +39,7 @@ jobs:
             echo
             echo "The OpenSpec change is archived and the main specs are updated."
             echo
-            echo "The issue is labeled \`factory:done\` and remains open for the maintainer to close explicitly. Factory automation never closes issues."
+            echo "The issue is labeled \`factory:done\` and closed because the Archive PR merged."
           } > "$RUNNER_TEMP/comment.md"
           gh issue comment "$issue" \
             --repo "$GITHUB_REPOSITORY" \
@@ -52,3 +52,9 @@ jobs:
             fi
           done <<< "$labels"
           gh issue edit "$issue" "${edit_args[@]}"
+          state=$(gh issue view "$issue" --repo "$GITHUB_REPOSITORY" --json state --jq .state)
+          if [ "$state" = "OPEN" ]; then
+            gh issue close "$issue" \
+              --repo "$GITHUB_REPOSITORY" \
+              --reason completed
+          fi
