@@ -184,6 +184,13 @@ jobs:
             --change-id "$CHANGE_ID"
           openspec validate --specs --strict
           openspec validate --archived --strict
+          {
+            echo "## Deterministic validation"
+            echo
+            echo "- Archivist scope check: passed"
+            echo "- \`openspec validate --specs --strict\`: passed"
+            echo "- \`openspec validate --archived --strict\`: passed"
+          } > "$RUNNER_TEMP/validation.md"
 
       - name: Push archive branch, open PR, and publish gate
         id: publish
@@ -266,6 +273,10 @@ jobs:
             echo "- Required check: \`factory/gate\`"
             echo "- Merging moves the issue to \`factory:done\` and posts the completion summary."
             echo
+            if [ -s "$RUNNER_TEMP/validation.md" ]; then
+              cat "$RUNNER_TEMP/validation.md"
+              echo
+            fi
             if [ -s "$RUNNER_TEMP/response.md" ]; then
               cat "$RUNNER_TEMP/response.md"
             else
