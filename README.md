@@ -85,14 +85,14 @@ Builder + Verifier loop (up to 3 attempts)
    Builder implements tasks on factory/impl/issue-<n>
    Branch syncs latest main; Builder resolves merge conflicts when possible
    Deterministic checks + independent Verifier run in fresh sessions
-   opens Implementation PR (Closes #n) once changes exist
+   opens Implementation PR (Refs #n) once changes exist
         │
         ├─ verification fails ──► Builder fixes from feedback, verifier reruns
         └─ verification passes ──► issue factory:review + factory/gate success
         ▼
 GATE 2: Implementation PR
    required: factory/gate success + human approval + merge
-   merge auto-closes the issue
+   merge starts archive; issue stays open
         ▼
 Archivist ──► openspec archive <change-id> -y on factory/archive/issue-<n>
         │   opens Archive PR (Refs #n) ──► factory:archive
@@ -100,8 +100,10 @@ Archivist ──► openspec archive <change-id> -y on factory/archive/issue-<n>
 GATE 3: Archive PR
    required: factory/gate success + human approval + merge
         ▼
-Finalize ──► comment + factory:done
+Finalize ──► comment + factory:done (issue stays open for maintainer to close)
 ```
+
+Factory automation never closes issues. PRs use `Refs #n` instead of `Closes #n`, and issues remain open through implementation, archive failure, and `factory:done`; a maintainer must close them explicitly.
 
 Every blocked issue/PR comment includes a **Needs human action** section with the cause, relevant links, and exact recovery commands. When a Spec, Implementation, or Archive PR is ready, the factory posts an explicit approval-and-merge checklist naming the `factory/gate` requirement.
 
@@ -119,7 +121,7 @@ Role behavior lives in `.opencode/agents/factory-*.md`; OpenSpec skills live in 
 | **Verifier** | `Factory / Build and Verify` | Fresh independent session: run checks/OpenSpec validation and check every scenario | None (wrapper resets any test artifacts) |
 | **Reviewer** | `Factory / Reviewer` | Advisory review of a PR, triggered by `/factory review` on the PR | PR comment only |
 | **Archivist** | `Factory / Archive` | Workflow runs `openspec archive` deterministically; agent verifies/summarizes | None (agent is read-only; wrapper moves specs/archive via CLI) |
-| **Human maintainer** | GitHub UI / `gh` | Answer questions, approve intent, review code, approve/merge PRs | Everything — the final gate |
+| **Human maintainer** | GitHub UI / `gh` | Answer questions, approve intent, review code, approve/merge PRs, close completed issues explicitly | Everything — the final gate |
 
 ## Issue commands and labels
 
@@ -146,7 +148,7 @@ Exclusive issue state labels: `factory:intake`, `factory:needs-info`, `factory:r
 | `.github/workflows/factory-build.yml` | Merged `factory/spec/issue-*` PR, `/factory build`, or manual dispatch | Builder/Verifier loop (syncs `main`, resolves conflicts) -> Implementation PR |
 | `.github/workflows/factory-sync-conflicts.yml` | Push to `main`, manual dispatch | Detect conflicting open implementation PRs and automatically start a Builder retry |
 | `.github/workflows/factory-archive.yml` | Merged `factory/impl/issue-*` PR (or manual dispatch) | Archivist -> Archive PR |
-| `.github/workflows/factory-finalize.yml` | Merged `factory/archive/issue-*` PR | Mark issue `factory:done` |
+| `.github/workflows/factory-finalize.yml` | Merged `factory/archive/issue-*` PR | Mark issue `factory:done` without closing it |
 | `.github/workflows/factory-pr-check.yml` | Human PR updates (`synchronize`/`ready_for_review`), manual dispatch | Deterministic checks + publish `factory/gate` status on human pushes |
 | `.github/workflows/factory-reviewer.yml` | `/factory review` on a PR | Advisory Reviewer comment |
 
@@ -185,6 +187,7 @@ The factory intentionally works with the built-in `GITHUB_TOKEN`:
 - Branch protection and human approvals are the merge gate. Agents can open branches/PRs, comment, and label, but cannot push to `main` or approve/merge.
 - The Verifier is a fresh session and deterministic checks (`scripts/factory/checks.sh`, `openspec validate --strict`, and task-completion checks) are run outside the agent as well.
 - Merge conflicts are resolved automatically when possible: the build loop merges latest `main` before verification and hands conflicts to the Builder; `Factory / Sync Conflicts` retries conflicting open implementation PRs. Human approval and merge remain required at every gate.
+- Issues are never auto-closed by factory automation: PRs use `Refs #n`, blocked issues remain open with recovery guidance, and a maintainer explicitly closes the issue after `factory:done`.
 - Builder/Verifier attempts are capped at 3; failures set `factory:blocked` and post clear next steps for human intervention.
 
 ## Repo layout

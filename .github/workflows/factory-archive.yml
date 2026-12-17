@@ -271,7 +271,7 @@ jobs:
             echo "Review and approve the Archive PR, then merge it to finalize the issue:"
             echo "- PR: https://github.com/${GITHUB_REPOSITORY}/pull/${pr_number}"
             echo "- Required check: \`factory/gate\`"
-            echo "- Merging moves the issue to \`factory:done\` and posts the completion summary."
+            echo "- Merging moves the issue to \`factory:done\`, posts the completion summary, and leaves the issue open for the maintainer to close explicitly."
             echo
             if [ -s "$RUNNER_TEMP/validation.md" ]; then
               cat "$RUNNER_TEMP/validation.md"
@@ -296,6 +296,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           ISSUE_NUMBER: ${{ steps.prmeta.outputs.issue_number }}
+          CHANGE_ID: ${{ steps.context.outputs.change_id }}
+          IMPL_PR: ${{ github.event.pull_request.number || inputs.impl_pr }}
           EXIT_CODE: ${{ steps.run.outputs.exit_code }}
         run: |
           set +e
@@ -332,10 +334,12 @@ jobs:
             echo
             echo "### Needs human action"
             echo
-            echo "The issue is labeled \`factory:blocked\` and archiving has stopped."
+            echo "The issue stays open and is labeled \`factory:blocked\`; archiving has stopped."
             echo
-            echo "1. Review the error above and resolve the blocker."
-            echo "2. Re-run the \`Factory / Archive\` workflow with the merged implementation PR number, or ask the factory to re-check the archive step."
+            echo "1. Review the archive output above and fix the blocker. For an OpenSpec delta-spec conflict, update the active change's spec under \`openspec/changes/${CHANGE_ID}/specs/\` (for example, copy scenarios listed as missing into the MODIFIED requirement block) and merge that fix."
+            echo "2. Re-run the archive workflow with the merged implementation PR number:"
+            echo "   \`gh workflow run \"Factory / Archive\" --repo ${GITHUB_REPOSITORY} --ref main -f impl_pr=${IMPL_PR}\`"
+            echo "3. The issue remains open for the maintainer to close explicitly after \`factory:done\`."
           } > "$RUNNER_TEMP/failure.md"
           python3 scripts/factory/post_comment.py \
             --issue "$ISSUE_NUMBER" \

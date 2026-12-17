@@ -38,6 +38,8 @@ jobs:
             echo "Archive PR merged: ${PR_URL}"
             echo
             echo "The OpenSpec change is archived and the main specs are updated."
+            echo
+            echo "The issue is labeled \`factory:done\` and remains open for the maintainer to close explicitly. Factory automation never closes issues."
           } > "$RUNNER_TEMP/comment.md"
           gh issue comment "$issue" \
             --repo "$GITHUB_REPOSITORY" \

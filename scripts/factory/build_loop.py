@@ -398,7 +398,9 @@ def ensure_pull_request() -> tuple[str, str]:
                 "- Automated verification must pass and publish `factory/gate`.",
                 "- Human review and approval are required before merge.",
                 "",
-                f"Closes #{ISSUE_NUMBER}",
+                f"Refs #{ISSUE_NUMBER}",
+                "",
+                "The issue stays open through implementation and archive; the maintainer closes it explicitly after finalization.",
                 "",
             ]
         ),
@@ -620,7 +622,7 @@ def main() -> int:
                         "Human approval is required before merging:",
                         f"1. Review and approve {pr_url}.",
                         "2. Confirm the required `factory/gate` check is passing, then merge the PR.",
-                        "3. Merging closes the issue and automatically starts the archive workflow.",
+                        "3. Merging starts the archive workflow automatically; the issue stays open until the maintainer closes it explicitly.",
                         "",
                         (builder_out.read_text(encoding="utf-8", errors="replace").strip()[-4000:] or ""),
                     ]
