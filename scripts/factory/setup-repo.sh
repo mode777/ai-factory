@@ -36,6 +36,7 @@ label "factory:review" "fbca04" "Automated verification passed; awaiting human r
 label "factory:archive" "006b75" "Implementation merged; archiving the OpenSpec change"
 label "factory:blocked" "b60205" "Factory needs human intervention"
 label "factory:done" "0e8a16" "Implementation and archive are complete"
+label "factory:retrospective" "5319e7" "Weekly AI factory retrospective and improvement suggestions"
 
 if [[ "$PROTECT" == "true" ]]; then
   if gh api \

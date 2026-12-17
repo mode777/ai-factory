@@ -107,6 +107,8 @@ Factory automation never closes issues. PRs use `Refs #n` instead of `Closes #n`
 
 Every blocked issue/PR comment includes a **Needs human action** section with the cause, relevant links, and exact recovery commands. When a Spec, Implementation, or Archive PR is ready, the factory posts an explicit approval-and-merge checklist naming the `factory/gate` requirement. Blocked implementation issues can be retried with `/factory build`; blocked archive issues can be retried with `/factory archive`, which attempts an automatic repair of the active OpenSpec change before rerunning deterministic validation and archiving.
 
+`Factory / Weekly Retrospective` runs every Monday at 07:00 UTC (and on manual dispatch, optionally with `dry_run=true`). It collects issues updated in the last 7 days, feeds a bounded digest to the read-only Retrospective agent, and opens one `factory:retrospective` issue with concrete AI-factory improvement suggestions. When no issues were handled in the window, it exits without posting anything.
+
 Implementation branches merge the latest `main` before verification. Merge conflicts are left for the Builder to resolve while preserving both changes, then checks and verification rerun. If `main` advances while an implementation PR is open, `Factory / Sync Conflicts` detects conflicted implementation PRs and automatically starts a Builder retry; conflicting archive PRs are rebuilt from latest `main` through `Factory / Archive`. If automatic resolution fails after 3 attempts, the issue is labeled `factory:blocked` with clear next steps; commenting `/factory build` on the issue or PR retries the existing branch. Spec branches are rebased onto latest `main` before pushing.
 
 ## Roles
@@ -122,6 +124,7 @@ Role behavior lives in `.opencode/agents/factory-*.md`; OpenSpec skills live in 
 | **Reviewer** | `Factory / Reviewer` | Advisory review of a PR, triggered by `/factory review` on the PR | PR comment only |
 | **Archivist** | `Factory / Archive` | Workflow runs `openspec archive` deterministically; agent verifies/summarizes | None (agent is read-only; wrapper moves specs/archive via CLI) |
 | **Repair** | `Factory / Archive` | When archive validation fails, repair the active OpenSpec change artifacts so deterministic archive can succeed | Only `openspec/changes/<change-id>/` (validated by wrapper) |
+| **Retrospective** | `Factory / Weekly Retrospective` | Review issues handled in the last 7 days and propose concrete AI-factory improvements | None (agent is read-only; wrapper posts a new issue) |
 | **Human maintainer** | GitHub UI / `gh` | Answer questions, approve intent, review code, approve/merge PRs, close completed issues explicitly | Everything — the final gate |
 
 ## Issue commands and labels
@@ -141,6 +144,8 @@ Triggering roles also require the event sender to be the repository owner or lis
 
 Exclusive issue state labels: `factory:intake`, `factory:needs-info`, `factory:ready`, `factory:spec`, `factory:spec-review`, `factory:spec-change`, `factory:build`, `factory:verify`, `factory:review`, `factory:archive`, `factory:blocked`, `factory:done`.
 
+The weekly retrospective labels its generated issue `factory:retrospective` and excludes those issues from future digests to avoid feedback loops.
+
 ## Workflows
 
 | Workflow | Trigger | Purpose |
@@ -154,6 +159,7 @@ Exclusive issue state labels: `factory:intake`, `factory:needs-info`, `factory:r
 | `.github/workflows/factory-finalize.yml` | Merged `factory/archive/issue-*` PR | Mark issue `factory:done` without closing it |
 | `.github/workflows/factory-pr-check.yml` | Human PR updates (`synchronize`/`ready_for_review`), manual dispatch | Deterministic checks + publish `factory/gate` status on human pushes |
 | `.github/workflows/factory-reviewer.yml` | `/factory review` on a PR | Advisory Reviewer comment |
+| `.github/workflows/factory-retrospective.yml` | Weekly schedule (Monday 07:00 UTC), manual dispatch (`dry_run` supported) | Feed issues handled in the last 7 days to OpenCode and open a `factory:retrospective` issue with AI-factory improvements; post nothing when no issues were handled |
 
 All CLIs are pinned: `@opencode/cli@2.5.1`, `@fission-ai/openspec@2.4.1`, and `@opencode/cli` runs the model `opencode-go/deepseek-v4.1-flash` (DeepSeek V4.1 Flash 1214). The `OPENCODE_API_KEY` repository secret is required.
 
@@ -199,7 +205,7 @@ The factory intentionally works with the built-in `GITHUB_TOKEN`:
 .github/
   ISSUE_TEMPLATE/          # feature.yml, bug.yml, config.yml
   workflows/               # factory role workflows + PR gate + conflict sync
-.opencode/agents/          # factory-clarifier, planner, builder, verifier, reviewer, archivist, repair
+.opencode/agents/          # factory-clarifier, planner, builder, verifier, reviewer, archivist, repair, retro
 .agents/skills/            # OpenSpec 2.x skills (project-scoped)
 openspec/
   config.yaml              # project context + OpenSpec rules
