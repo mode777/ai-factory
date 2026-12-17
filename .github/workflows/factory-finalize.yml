@@ -44,14 +44,9 @@ jobs:
           gh issue comment "$issue" \
             --repo "$GITHUB_REPOSITORY" \
             --body-file "$RUNNER_TEMP/comment.md"
-          labels=$(gh issue view "$issue" --repo "$GITHUB_REPOSITORY" --json labels --jq '.labels[].name')
-          edit_args=(--repo "$GITHUB_REPOSITORY" --add-label "factory:done")
-          while IFS= read -r label; do
-            if [[ "$label" == factory:* && "$label" != "factory:done" ]]; then
-              edit_args+=(--remove-label "$label")
-            fi
-          done <<< "$labels"
-          gh issue edit "$issue" "${edit_args[@]}"
+          python3 scripts/factory/set_state.py \
+            --issue "$issue" \
+            --state done
           state=$(gh issue view "$issue" --repo "$GITHUB_REPOSITORY" --json state --jq .state)
           if [ "$state" = "OPEN" ]; then
             gh issue close "$issue" \

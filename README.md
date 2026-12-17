@@ -2,7 +2,7 @@
 
 A reusable **lightweight GitHub-native AI software factory** built from GitHub primitives and OpenSpec. Use this repository as a template for new projects, or copy its files into an existing repository.
 
-- **Intake and Q&A:** GitHub Issue Forms and issue comments
+- **Intake and Q&A:** simple editable GitHub issue templates and issue comments
 - **Intent:** [OpenSpec](https://openspec.dev) changes (`openspec/changes/<change-id>/`)
 - **Gates:** Pull requests, required checks, branch protection, human approvals
 - **Roles:** GitHub Actions workflows driving custom OpenCode agents with OpenCode Go
@@ -38,7 +38,7 @@ For a full worked example (the factory applied to a small todo app), see [mode77
 The factory is namespaced so it can coexist with an existing project: copy these paths into the target repository, then run `scripts/factory/setup-repo.sh`:
 
 ```text
-.github/ISSUE_TEMPLATE/{feature,bug,config}.yml
+.github/ISSUE_TEMPLATE/      # feature.md, bug.md, question.md, config.yml
 .github/workflows/factory-*.yml
 .opencode/agents/factory-*.md
 .agents/skills/
@@ -65,7 +65,7 @@ The PR check and build workflows install npm dependencies automatically when `pa
 ## How the factory flows
 
 ```text
-Issue Form (no auto label; no workflow runs)
+Issue template (no auto label; no workflow runs)
         │
         ▼
 Maintainer reviews issue and applies factory:intake
@@ -144,13 +144,16 @@ Triggering roles also require the event sender to be the repository owner or lis
 
 Exclusive issue state labels: `factory:intake`, `factory:needs-info`, `factory:ready`, `factory:spec`, `factory:spec-review`, `factory:spec-change`, `factory:build`, `factory:verify`, `factory:review`, `factory:archive`, `factory:blocked`, `factory:done`.
 
-The weekly retrospective labels its generated issue `factory:retrospective` and excludes those issues from future digests to avoid feedback loops.
+States and legal transitions are defined once in `scripts/factory/state_machine.py`. `set_state.py` validates automation transitions and keeps one state label; `Factory / State Guard` validates manual state-label changes, removes illegal or duplicate state labels, and comments with the allowed next states.
+
+The weekly retrospective labels its generated issue `factory:retrospective` and excludes those issues from future digests to avoid feedback loops. `factory:retrospective` is a non-state label and is preserved by state changes.
 
 ## Workflows
 
 | Workflow | Trigger | Purpose |
 |---|---|---|
 | `.github/workflows/factory-clarify.yml` | Maintainer applies `factory:intake`, `/factory clarify` | Clarifier comment and `needs-info` state |
+| `.github/workflows/factory-state-guard.yml` | Manual `factory:*` state label applied | Enforce one state label and legal transitions; reject invalid changes with guidance |
 | `.github/workflows/factory-spec.yml` | `factory:ready` label, `/factory ready` | Planner -> OpenSpec change -> Spec PR + `factory/gate` |
 | `.github/workflows/factory-build.yml` | Merged `factory/spec/issue-*` PR, `/factory build`, or manual dispatch | Builder/Verifier loop (syncs `main`, resolves conflicts) -> Implementation PR |
 | `.github/workflows/factory-sync-conflicts.yml` | Push to `main`, manual dispatch | Detect conflicting open implementation and archive PRs and automatically start a Builder or Archive retry |
@@ -186,7 +189,7 @@ The factory intentionally works with the built-in `GITHUB_TOKEN`:
 
 ## Safety and scope guardrails
 
-- **Untrusted input is gated at intake:** issue forms do not auto-label or trigger workflows. A maintainer must review the issue and apply `factory:intake`; all role workflows also require the event sender to be the repository owner or in `FACTORY_APPROVERS`. `/factory ...` commands additionally require `OWNER`/`MEMBER`/`COLLABORATOR`.
+- **Untrusted input is gated at intake:** issue templates do not auto-label or trigger workflows. A maintainer must review the issue and apply `factory:intake`; all role workflows also require the event sender to be the repository owner or in `FACTORY_APPROVERS`. `/factory ...` commands additionally require `OWNER`/`MEMBER`/`COLLABORATOR`.
 - **Only the approved spec drives implementation:** Clarifier and Planner read issue text, but Planner can only write an OpenSpec change inside the Spec PR that a human must review and merge. Builder does not receive the raw issue thread; it implements only the human-approved OpenSpec artifacts. Verifier and Archivist also work from change artifacts, not issue comments.
 - Every agent write is checked by `scripts/factory/check_scope.py` before commit:
   - Planner may only write inside `openspec/changes/<change-id>/`.
@@ -203,7 +206,7 @@ The factory intentionally works with the built-in `GITHUB_TOKEN`:
 
 ```text
 .github/
-  ISSUE_TEMPLATE/          # feature.yml, bug.yml, config.yml
+  ISSUE_TEMPLATE/          # feature.md, bug.md, question.md, config.yml
   workflows/               # factory role workflows + PR gate + conflict sync
 .opencode/agents/          # factory-clarifier, planner, builder, verifier, reviewer, archivist, repair, retro
 .agents/skills/            # OpenSpec 2.x skills (project-scoped)
@@ -215,7 +218,9 @@ scripts/factory/
   build_prompt.py          # role context + instructions from GitHub
   check_scope.py           # per-role changed-file allowlist
   checks.sh                # project-specific deterministic checks
-  set_state.py             # exclusive factory state labels
+  state_machine.py         # state list and legal transition table
+  validate_state.py        # manual label-change guard and normalization
+  set_state.py             # validated exclusive factory state labels
   post_comment.py          # truncated issue/PR comments
   post_status.py           # factory/gate commit status
   build_loop.py            # Builder/Verifier loop, main sync/conflict resolution, task checks, PR and gate publishing

@@ -41,11 +41,23 @@ jobs:
           set -euo pipefail
           labels=$(gh issue view "$ISSUE_NUMBER" --repo "$GITHUB_REPOSITORY" --json labels --jq '.labels[].name')
           printf '%s\n' "$labels"
-          if printf '%s\n' "$labels" | grep -Eqx 'factory:(done|archive|build|verify|review)'; then
-            echo "Issue is past planning or finished; skipping planner."
-            echo "run=false" >> "$GITHUB_OUTPUT"
-          else
+          state_labels=$(printf '%s\n' "$labels" | grep -Ex 'factory:(intake|needs-info|ready|spec|spec-review|spec-change|build|verify|review|archive|blocked|done)' || true)
+          state_count=$(printf '%s\n' "$state_labels" | grep -c . || true)
+          if [ "${{ github.event_name }}" = "issues" ]; then
+            others=$(printf '%s\n' "$state_labels" | grep -vx 'factory:ready' || true)
+            other_count=$(printf '%s\n' "$others" | grep -c . || true)
+            if printf '%s\n' "$state_labels" | grep -qx 'factory:ready' \
+              && { [ "$other_count" -eq 0 ] || { [ "$other_count" -eq 1 ] && printf '%s\n' "$others" | grep -Eqx 'factory:(intake|needs-info|blocked)'; }; }; then
+              echo "run=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "Issue state does not allow factory:ready; skipping planner."
+              echo "run=false" >> "$GITHUB_OUTPUT"
+            fi
+          elif [ "$state_count" -eq 1 ] && printf '%s\n' "$state_labels" | grep -Eqx 'factory:(intake|needs-info|ready|blocked|spec-change)'; then
             echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Issue is not in a planning-ready state; skipping planner."
+            echo "run=false" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Check out default branch

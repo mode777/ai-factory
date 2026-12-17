@@ -40,15 +40,16 @@ jobs:
           labels=$(gh issue view "$ISSUE_NUMBER" --repo "$GITHUB_REPOSITORY" --json labels --jq '.labels[].name')
           printf '%s\n' "$labels"
           echo "run=false" >> "$GITHUB_OUTPUT"
-          if printf '%s\n' "$labels" | grep -qx 'factory:done'; then
-            echo "Issue is already done; skipping clarification."
-            exit 0
-          fi
+          state_labels=$(printf '%s\n' "$labels" | grep -Ex 'factory:(intake|needs-info|ready|spec|spec-review|spec-change|build|verify|review|archive|blocked|done)' || true)
+          state_count=$(printf '%s\n' "$state_labels" | grep -c . || true)
           if [ "${{ github.event_name }}" = "issues" ]; then
-            if printf '%s\n' "$labels" | grep -qx 'factory:intake'; then
+            if printf '%s\n' "$state_labels" | grep -qx 'factory:intake' \
+              && ! printf '%s\n' "$state_labels" | grep -Evx 'factory:(intake|needs-info|blocked)' >/dev/null; then
               echo "run=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "Issue state does not allow entering factory:intake; skipping clarification."
             fi
-          elif printf '%s\n' "$labels" | grep -Eqx 'factory:(intake|needs-info|blocked)'; then
+          elif [ "$state_count" -eq 1 ] && printf '%s\n' "$state_labels" | grep -Eqx 'factory:(intake|needs-info|blocked)'; then
             echo "run=true" >> "$GITHUB_OUTPUT"
           else
             echo "Issue is not in a clarification state; skipping."
