@@ -453,6 +453,7 @@ def main() -> int:
     try:
         for attempt in range(1, MAX_ATTEMPTS + 1):
             log(f"=== Builder attempt {attempt}/{MAX_ATTEMPTS} ===")
+            attempt_start_head = run(["git", "rev-parse", "HEAD"]).stdout.strip()
             merge_status, conflicts, merge_output = merge_latest_main()
             if merge_output:
                 log(merge_output)
@@ -487,26 +488,30 @@ def main() -> int:
                     "Builder left unresolved merge conflicts: " + ", ".join(unresolved)
                 )
 
+            head_after_builder = run(["git", "rev-parse", "HEAD"]).stdout.strip()
             if not git_has_changes() and not merge_in_progress():
-                feedback = TEMP / f"feedback-{attempt}.md"
-                feedback.write_text(
-                    "Builder produced no working-tree changes on this attempt. "
-                    "Continue or complete the implementation tasks; do not stop without changes.",
-                    encoding="utf-8",
-                )
-                if attempt == MAX_ATTEMPTS:
-                    raise RuntimeError("Builder produced no changes on the final attempt")
-                run(["git", "reset", "--hard", "HEAD"])
-                run(["git", "clean", "-fd"])
-                continue
+                if head_after_builder == attempt_start_head:
+                    feedback = TEMP / f"feedback-{attempt}.md"
+                    feedback.write_text(
+                        "Builder produced no working-tree changes on this attempt. "
+                        "Continue or complete the implementation tasks; do not stop without changes.",
+                        encoding="utf-8",
+                    )
+                    if attempt == MAX_ATTEMPTS:
+                        raise RuntimeError("Builder produced no changes on the final attempt")
+                    run(["git", "reset", "--hard", "HEAD"])
+                    run(["git", "clean", "-fd"])
+                    continue
+                log("No Builder edits, but the branch advanced from latest main; continuing to verification.")
 
-            run(["git", "add", "-A"])
-            message = (
-                f"impl: issue #{ISSUE_NUMBER}"
-                if attempt == 1
-                else f"fix: issue #{ISSUE_NUMBER} verification attempt {attempt}"
-            )
-            run(["git", "commit", "-m", message])
+            if git_has_changes() or merge_in_progress():
+                run(["git", "add", "-A"])
+                message = (
+                    f"impl: issue #{ISSUE_NUMBER}"
+                    if attempt == 1
+                    else f"fix: issue #{ISSUE_NUMBER} verification attempt {attempt}"
+                )
+                run(["git", "commit", "-m", message])
 
             merge_status, conflicts, merge_output = merge_latest_main()
             if merge_output:
