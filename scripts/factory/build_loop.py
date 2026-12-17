@@ -218,6 +218,33 @@ def unmerged_files() -> list[str]:
     return [line.strip() for line in result.stdout.splitlines() if line.strip()]
 
 
+def conflict_markers(paths: list[str]) -> list[str]:
+    marked: list[str] = []
+    for path in paths:
+        candidate = Path(path)
+        if not candidate.is_file():
+            continue
+        try:
+            text = candidate.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        if any(line.startswith(("<<<<<<< ", ">>>>>>> ")) for line in text.splitlines()):
+            marked.append(path)
+    return marked
+
+
+def stage_resolved_conflicts() -> list[str]:
+    """Stage Builder-resolved conflicts, returning any files still unresolved."""
+    pending = unmerged_files()
+    if not pending:
+        return []
+    marked = conflict_markers(pending)
+    if marked:
+        return marked
+    run(["git", "add", "-A"])
+    return unmerged_files()
+
+
 def merge_in_progress() -> bool:
     result = run(["git", "rev-parse", "-q", "--verify", "MERGE_HEAD"], check=False)
     return result.returncode == 0
@@ -452,7 +479,7 @@ def main() -> int:
             if code != 0:
                 raise RuntimeError(f"Builder agent exited with code {code}")
 
-            unresolved = unmerged_files()
+            unresolved = stage_resolved_conflicts()
             if unresolved:
                 raise RuntimeError(
                     "Builder left unresolved merge conflicts: " + ", ".join(unresolved)
