@@ -116,7 +116,13 @@ jobs:
 
       - name: Install project dependencies
         if: ${{ steps.guard.outputs.run == 'true' }}
-        run: npm ci
+        # Adjust this step if your project uses a different package manager.
+        run: |
+          if [[ -f package-lock.json ]]; then
+            npm ci
+          elif [[ -f package.json ]]; then
+            npm install
+          fi
 
       - name: Resolve OpenSpec change
         id: context
