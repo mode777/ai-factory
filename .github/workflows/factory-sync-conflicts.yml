@@ -17,7 +17,7 @@ concurrency:
 
 jobs:
   sync:
-    name: Auto-resolve conflicted implementation PRs
+    name: Auto-resolve conflicted factory PRs
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -30,15 +30,27 @@ jobs:
             --repo "$GITHUB_REPOSITORY" \
             --state open \
             --json number,headRefName \
-            --jq '.[] | select(.headRefName | startswith("factory/impl/issue-")) | [.number, .headRefName] | @tsv')
+            --jq '.[] | select((.headRefName | startswith("factory/impl/issue-")) or (.headRefName | startswith("factory/archive/issue-"))) | [.number, .headRefName] | @tsv')
           if [ -z "$prs" ]; then
-            echo "No open factory implementation PRs."
+            echo "No open factory implementation or archive PRs."
             exit 0
           fi
 
           printf '%s\n' "$prs" | while IFS=$'\t' read -r pr_number head_ref; do
             [ -n "$pr_number" ] || continue
-            issue="${head_ref#factory/impl/issue-}"
+            case "$head_ref" in
+              factory/impl/issue-*)
+                kind="impl"
+                issue="${head_ref#factory/impl/issue-}"
+                ;;
+              factory/archive/issue-*)
+                kind="archive"
+                issue="${head_ref#factory/archive/issue-}"
+                ;;
+              *)
+                continue
+                ;;
+            esac
             if ! [[ "$issue" =~ ^[0-9]+$ ]]; then
               continue
             fi
@@ -73,34 +85,74 @@ jobs:
               echo "Issue #$issue is $issue_state; skipping."
               continue
             fi
-            if [[ "$labels" == *",factory:build,"* || "$labels" == *",factory:verify,"* || "$labels" == *",factory:done,"* || "$labels" == *",factory:archive,"* || "$labels" == *",factory:blocked,"* ]]; then
-              echo "Issue #$issue is in state [$label_list]; skipping automatic sync."
-              continue
-            fi
-
-            echo "PR #$pr_number conflicts with main; dispatching Builder retry for issue #$issue."
             body="$RUNNER_TEMP/conflict-comment.md"
-            if gh workflow run "Factory / Build and Verify" \
-              --repo "$GITHUB_REPOSITORY" \
-              --ref main \
-              -f issue="$issue"; then
-              {
-                echo "### Factory conflict recovery started"
-                echo
-                echo "This PR conflicts with \`main\`. The factory has automatically started \`Factory / Build and Verify\` for issue #$issue."
-                echo
-                echo "It will reuse this PR branch, merge the latest \`main\`, resolve conflicts with the Builder, and re-run deterministic checks and independent verification. A new human approval is required if the branch changes."
-              } > "$body"
+
+            if [ "$kind" = "impl" ]; then
+              if [[ "$labels" == *",factory:build,"* || "$labels" == *",factory:verify,"* || "$labels" == *",factory:done,"* || "$labels" == *",factory:archive,"* || "$labels" == *",factory:blocked,"* ]]; then
+                echo "Issue #$issue is in state [$label_list]; skipping automatic implementation sync."
+                continue
+              fi
+              echo "PR #$pr_number conflicts with main; dispatching Builder retry for issue #$issue."
+              if gh workflow run "Factory / Build and Verify" \
+                --repo "$GITHUB_REPOSITORY" \
+                --ref main \
+                -f issue="$issue"; then
+                {
+                  echo "### Factory conflict recovery started"
+                  echo
+                  echo "This PR conflicts with \`main\`. The factory has automatically started \`Factory / Build and Verify\` for issue #$issue."
+                  echo
+                  echo "It will reuse this PR branch, merge the latest \`main\`, resolve conflicts with the Builder, and re-run deterministic checks and independent verification. A new human approval is required if the branch changes."
+                } > "$body"
+              else
+                {
+                  echo "### Factory PR blocked by merge conflict"
+                  echo
+                  echo "This PR conflicts with \`main\` and the factory could not start an automatic retry."
+                  echo
+                  echo "### Needs human action"
+                  echo
+                  echo "Comment \`/factory build\` on this PR or issue #$issue to sync \`main\` and resolve the conflicts automatically."
+                } > "$body"
+              fi
             else
-              {
-                echo "### Factory PR blocked by merge conflict"
-                echo
-                echo "This PR conflicts with \`main\` and the factory could not start an automatic retry."
-                echo
-                echo "### Needs human action"
-                echo
-                echo "Comment \`/factory build\` on this PR or issue #$issue to sync \`main\` and resolve the conflicts automatically."
-              } > "$body"
+              if [[ "$labels" == *",factory:build,"* || "$labels" == *",factory:verify,"* || "$labels" == *",factory:done,"* || "$labels" == *",factory:blocked,"* ]]; then
+                echo "Issue #$issue is in state [$label_list]; skipping automatic archive sync."
+                continue
+              fi
+              impl_pr=$(gh pr list \
+                --repo "$GITHUB_REPOSITORY" \
+                --head "factory/impl/issue-${issue}" \
+                --state merged \
+                --json number \
+                --jq '.[0].number // empty')
+              if [ -z "$impl_pr" ]; then
+                echo "No merged implementation PR found for issue #$issue; skipping automatic archive sync."
+                continue
+              fi
+              echo "Archive PR #$pr_number conflicts with main; dispatching archive retry for issue #$issue (impl PR #$impl_pr)."
+              if gh workflow run "Factory / Archive" \
+                --repo "$GITHUB_REPOSITORY" \
+                --ref main \
+                -f impl_pr="$impl_pr"; then
+                {
+                  echo "### Factory archive sync started"
+                  echo
+                  echo "This Archive PR conflicts with \`main\`. The factory has automatically started \`Factory / Archive\` for merged implementation PR #$impl_pr to rebuild the archive from the latest \`main\`."
+                  echo
+                  echo "The updated branch will rerun deterministic validation and require a fresh human approval if it changes."
+                } > "$body"
+              else
+                {
+                  echo "### Factory Archive PR blocked by merge conflict"
+                  echo
+                  echo "This Archive PR conflicts with \`main\` and the factory could not start an automatic retry."
+                  echo
+                  echo "### Needs human action"
+                  echo
+                  echo "Comment \`/factory archive\` on issue #$issue to rebuild this Archive PR from the latest \`main\`."
+                } > "$body"
+              fi
             fi
             gh pr comment "$pr_number" \
               --repo "$GITHUB_REPOSITORY" \

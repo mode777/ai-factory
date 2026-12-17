@@ -24,25 +24,7 @@ permissions:
     resource: "openspec-*"
     effect: allow
   - action: shell
-    resource: "openspec *"
-    effect: allow
-  - action: shell
-    resource: "git status*"
-    effect: allow
-  - action: shell
-    resource: "git diff*"
-    effect: allow
-  - action: shell
-    resource: "git log*"
-    effect: allow
-  - action: shell
-    resource: "ls*"
-    effect: allow
-  - action: shell
-    resource: "cat*"
-    effect: allow
-  - action: shell
-    resource: "find*"
+    resource: "*"
     effect: allow
 ---
 

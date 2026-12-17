@@ -157,6 +157,8 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -A
           git commit -m "spec: issue #${ISSUE_NUMBER}" -m "${ISSUE_TITLE}" -m "OpenSpec change: ${CHANGE_ID}"
+          git fetch origin main
+          git rebase origin/main
           gh auth setup-git
           git push --force origin "HEAD:${BRANCH}"
           head_sha=$(git rev-parse HEAD)

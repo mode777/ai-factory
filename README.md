@@ -107,7 +107,7 @@ Factory automation never closes issues. PRs use `Refs #n` instead of `Closes #n`
 
 Every blocked issue/PR comment includes a **Needs human action** section with the cause, relevant links, and exact recovery commands. When a Spec, Implementation, or Archive PR is ready, the factory posts an explicit approval-and-merge checklist naming the `factory/gate` requirement. Blocked implementation issues can be retried with `/factory build`; blocked archive issues can be retried with `/factory archive`, which attempts an automatic repair of the active OpenSpec change before rerunning deterministic validation and archiving.
 
-Implementation branches merge the latest `main` before verification. Merge conflicts are left for the Builder to resolve while preserving both changes, then checks and verification rerun. If `main` advances while an implementation PR is open, `Factory / Sync Conflicts` detects conflicted implementation PRs and automatically starts a Builder retry. If automatic resolution fails after 3 attempts, the issue is labeled `factory:blocked` with clear next steps; commenting `/factory build` on the issue or PR retries the existing branch.
+Implementation branches merge the latest `main` before verification. Merge conflicts are left for the Builder to resolve while preserving both changes, then checks and verification rerun. If `main` advances while an implementation PR is open, `Factory / Sync Conflicts` detects conflicted implementation PRs and automatically starts a Builder retry; conflicting archive PRs are rebuilt from latest `main` through `Factory / Archive`. If automatic resolution fails after 3 attempts, the issue is labeled `factory:blocked` with clear next steps; commenting `/factory build` on the issue or PR retries the existing branch. Spec branches are rebased onto latest `main` before pushing.
 
 ## Roles
 
@@ -148,7 +148,7 @@ Exclusive issue state labels: `factory:intake`, `factory:needs-info`, `factory:r
 | `.github/workflows/factory-clarify.yml` | Maintainer applies `factory:intake`, `/factory clarify` | Clarifier comment and `needs-info` state |
 | `.github/workflows/factory-spec.yml` | `factory:ready` label, `/factory ready` | Planner -> OpenSpec change -> Spec PR + `factory/gate` |
 | `.github/workflows/factory-build.yml` | Merged `factory/spec/issue-*` PR, `/factory build`, or manual dispatch | Builder/Verifier loop (syncs `main`, resolves conflicts) -> Implementation PR |
-| `.github/workflows/factory-sync-conflicts.yml` | Push to `main`, manual dispatch | Detect conflicting open implementation PRs and automatically start a Builder retry |
+| `.github/workflows/factory-sync-conflicts.yml` | Push to `main`, manual dispatch | Detect conflicting open implementation and archive PRs and automatically start a Builder or Archive retry |
 | `.github/workflows/factory-archive.yml` | Merged `factory/impl/issue-*` PR (or manual dispatch) | Archivist -> Archive PR; auto-repairs change artifacts if archive validation fails |
 | `.github/workflows/factory-archive-command.yml` | `/factory archive` on an issue | Dispatch an archive retry for a blocked/archive-state issue |
 | `.github/workflows/factory-finalize.yml` | Merged `factory/archive/issue-*` PR | Mark issue `factory:done` without closing it |
@@ -189,7 +189,7 @@ The factory intentionally works with the built-in `GITHUB_TOKEN`:
 - The GitHub token is only passed to wrapper steps, not to OpenCode; the child agent environment is allowlisted to runtime basics plus `OPENCODE_API_KEY`. The model key is still present in the agent process, so treat approved issues and merged specs as trusted-but-reviewed input; keep the repository private if arbitrary public input could ever reach a shell-enabled role.
 - Branch protection and human approvals are the merge gate. Agents can open branches/PRs, comment, and label, but cannot push to `main` or approve/merge.
 - The Verifier is a fresh session and deterministic checks (`scripts/factory/checks.sh`, `openspec validate --strict`, and task-completion checks) are run outside the agent as well.
-- Merge conflicts are resolved automatically when possible: the build loop merges latest `main` before verification and hands conflicts to the Builder; `Factory / Sync Conflicts` retries conflicting open implementation PRs. Human approval and merge remain required at every gate.
+- Merge conflicts are resolved automatically when possible: the build loop merges latest `main` before verification and hands conflicts to the Builder; `Factory / Sync Conflicts` retries conflicting open implementation PRs and rebuilds conflicting Archive PRs from latest `main`. Human approval and merge remain required at every gate.
 - Issues are never auto-closed by factory automation: PRs use `Refs #n`, blocked issues remain open with recovery guidance, and a maintainer explicitly closes the issue after `factory:done`.
 - Builder/Verifier attempts are capped at 3; failures set `factory:blocked` and post clear next steps for human intervention.
 
