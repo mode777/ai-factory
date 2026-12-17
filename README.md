@@ -105,7 +105,7 @@ Finalize ──► comment + factory:done (issue stays open for maintainer to cl
 
 Factory automation never closes issues. PRs use `Refs #n` instead of `Closes #n`, and issues remain open through implementation, archive failure, and `factory:done`; a maintainer must close them explicitly.
 
-Every blocked issue/PR comment includes a **Needs human action** section with the cause, relevant links, and exact recovery commands. When a Spec, Implementation, or Archive PR is ready, the factory posts an explicit approval-and-merge checklist naming the `factory/gate` requirement.
+Every blocked issue/PR comment includes a **Needs human action** section with the cause, relevant links, and exact recovery commands. When a Spec, Implementation, or Archive PR is ready, the factory posts an explicit approval-and-merge checklist naming the `factory/gate` requirement. Blocked implementation issues can be retried with `/factory build`; blocked archive issues can be retried with `/factory archive`, which attempts an automatic repair of the active OpenSpec change before rerunning deterministic validation and archiving.
 
 Implementation branches merge the latest `main` before verification. Merge conflicts are left for the Builder to resolve while preserving both changes, then checks and verification rerun. If `main` advances while an implementation PR is open, `Factory / Sync Conflicts` detects conflicted implementation PRs and automatically starts a Builder retry. If automatic resolution fails after 3 attempts, the issue is labeled `factory:blocked` with clear next steps; commenting `/factory build` on the issue or PR retries the existing branch.
 
@@ -121,6 +121,7 @@ Role behavior lives in `.opencode/agents/factory-*.md`; OpenSpec skills live in 
 | **Verifier** | `Factory / Build and Verify` | Fresh independent session: run checks/OpenSpec validation and check every scenario | None (wrapper resets any test artifacts) |
 | **Reviewer** | `Factory / Reviewer` | Advisory review of a PR, triggered by `/factory review` on the PR | PR comment only |
 | **Archivist** | `Factory / Archive` | Workflow runs `openspec archive` deterministically; agent verifies/summarizes | None (agent is read-only; wrapper moves specs/archive via CLI) |
+| **Repair** | `Factory / Archive` | When archive validation fails, repair the active OpenSpec change artifacts so deterministic archive can succeed | Only `openspec/changes/<change-id>/` (validated by wrapper) |
 | **Human maintainer** | GitHub UI / `gh` | Answer questions, approve intent, review code, approve/merge PRs, close completed issues explicitly | Everything — the final gate |
 
 ## Issue commands and labels
@@ -132,6 +133,7 @@ Role behavior lives in `.opencode/agents/factory-*.md`; OpenSpec skills live in 
 | `/factory clarify` (approved actor) | Re-run Clarifier while in `intake`, `needs-info`, or `blocked` |
 | `/factory ready` or `factory:ready` label (approved actor) | Start Planner and open the Spec PR |
 | `/factory build` on an issue or implementation PR (approved actor) | Retry the existing implementation branch when the issue is `factory:blocked` or `factory:review`; syncs `main`, resolves conflicts, and reruns checks/Verifier |
+| `/factory archive` on an issue (approved actor) | Retry archiving when the issue is `factory:blocked` or `factory:archive`; attempts automatic repair of the active OpenSpec change before rerunning validation/archive |
 | `/factory review` on a PR (approved actor) | Run the advisory Reviewer |
 | Issue label `factory:blocked` | Automation stops and posts a **Needs human action** comment; use `/factory clarify` or `/factory ready` for planning blockers, or `/factory build` for implementation blockers |
 
@@ -147,7 +149,8 @@ Exclusive issue state labels: `factory:intake`, `factory:needs-info`, `factory:r
 | `.github/workflows/factory-spec.yml` | `factory:ready` label, `/factory ready` | Planner -> OpenSpec change -> Spec PR + `factory/gate` |
 | `.github/workflows/factory-build.yml` | Merged `factory/spec/issue-*` PR, `/factory build`, or manual dispatch | Builder/Verifier loop (syncs `main`, resolves conflicts) -> Implementation PR |
 | `.github/workflows/factory-sync-conflicts.yml` | Push to `main`, manual dispatch | Detect conflicting open implementation PRs and automatically start a Builder retry |
-| `.github/workflows/factory-archive.yml` | Merged `factory/impl/issue-*` PR (or manual dispatch) | Archivist -> Archive PR |
+| `.github/workflows/factory-archive.yml` | Merged `factory/impl/issue-*` PR (or manual dispatch) | Archivist -> Archive PR; auto-repairs change artifacts if archive validation fails |
+| `.github/workflows/factory-archive-command.yml` | `/factory archive` on an issue | Dispatch an archive retry for a blocked/archive-state issue |
 | `.github/workflows/factory-finalize.yml` | Merged `factory/archive/issue-*` PR | Mark issue `factory:done` without closing it |
 | `.github/workflows/factory-pr-check.yml` | Human PR updates (`synchronize`/`ready_for_review`), manual dispatch | Deterministic checks + publish `factory/gate` status on human pushes |
 | `.github/workflows/factory-reviewer.yml` | `/factory review` on a PR | Advisory Reviewer comment |
@@ -196,7 +199,7 @@ The factory intentionally works with the built-in `GITHUB_TOKEN`:
 .github/
   ISSUE_TEMPLATE/          # feature.yml, bug.yml, config.yml
   workflows/               # factory role workflows + PR gate + conflict sync
-.opencode/agents/          # factory-clarifier, planner, builder, verifier, reviewer, archivist
+.opencode/agents/          # factory-clarifier, planner, builder, verifier, reviewer, archivist, repair
 .agents/skills/            # OpenSpec 2.x skills (project-scoped)
 openspec/
   config.yaml              # project context + OpenSpec rules

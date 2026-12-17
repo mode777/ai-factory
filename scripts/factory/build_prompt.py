@@ -293,22 +293,58 @@ report validation results; the workflow wrapper provides them.
 """
 
 
+def repair_prompt(issue_number: int, change_id: str, error_path: str | None) -> str:
+    error = ""
+    if error_path:
+        try:
+            content = Path(error_path).read_text(encoding="utf-8", errors="replace").strip()
+        except OSError as exc:
+            content = f"_Unavailable: {exc}_"
+        if content:
+            error = f"\n## Archive failure\n\n```text\n{clip(content, MAX_FEEDBACK)}\n```\n"
+    return f"""You are the Factory Repair agent. Issue #{issue_number} has a completed
+implementation, but the workflow wrapper could not archive its OpenSpec change
+`{change_id}`.
+{error}
+## Repair task
+
+Fix the active OpenSpec change artifacts under
+`openspec/changes/{change_id}/` so deterministic archive validation can succeed.
+
+- Read the archive failure above and inspect the active change's proposal, delta specs,
+  design, and tasks, plus the relevant current main specs under `openspec/specs/`.
+- Modify only files inside `openspec/changes/{change_id}/`.
+- Preserve the change's intended behavior and all scenarios that already exist in the
+  current main spec. When a MODIFIED requirement omits baseline scenarios, copy those
+  baseline scenarios into the MODIFIED requirement block while keeping the change's own
+  scenarios and updates.
+- Do not change application code, tests, workflows, config, `.opencode/`, `.agents/`,
+  `scripts/factory/`, `openspec/specs/`, or any other OpenSpec change.
+- Use only read, glob, grep, and edit tools. Do not run shell or git commands; the
+  workflow wrapper validates scope, OpenSpec syntax, and retries archiving after you
+  finish.
+
+Finish with a concise summary of the changed files and how the archive blocker was fixed.
+"""
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--role", required=True, choices=[
-        "clarifier", "planner", "builder", "verifier", "reviewer", "archivist"
+        "clarifier", "planner", "builder", "verifier", "reviewer", "archivist", "repair"
     ])
     parser.add_argument("--issue", type=int)
     parser.add_argument("--change-id")
     parser.add_argument("--attempt", type=int, default=1)
     parser.add_argument("--feedback-file")
+    parser.add_argument("--error-file")
     parser.add_argument("--conflict-file", action="append", dest="conflict_files", default=[])
     parser.add_argument("--output", required=True)
     args = parser.parse_args()
 
-    if args.role in {"clarifier", "planner", "builder", "archivist"} and not args.issue:
+    if args.role in {"clarifier", "planner", "builder", "archivist", "repair"} and not args.issue:
         parser.error(f"--issue is required for role {args.role}")
-    if args.role in {"planner", "builder", "verifier", "archivist"} and not args.change_id:
+    if args.role in {"planner", "builder", "verifier", "archivist", "repair"} and not args.change_id:
         parser.error(f"--change-id is required for role {args.role}")
 
     if args.role == "clarifier":
@@ -327,6 +363,8 @@ def main() -> int:
         prompt = verifier_prompt(args.change_id, args.attempt)
     elif args.role == "reviewer":
         prompt = reviewer_prompt(args.issue, args.change_id)
+    elif args.role == "repair":
+        prompt = repair_prompt(args.issue, args.change_id, args.error_file)
     else:
         prompt = archivist_prompt(args.issue, args.change_id)
 

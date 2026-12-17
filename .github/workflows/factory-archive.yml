@@ -129,12 +129,69 @@ jobs:
           PY
 
       - name: Archive change with OpenSpec CLI
+        id: archive
+        env:
+          CHANGE_ID: ${{ steps.context.outputs.change_id }}
+        run: |
+          set +e
+          openspec archive "$CHANGE_ID" -y > "$RUNNER_TEMP/archive.log" 2>&1
+          status=$?
+          cat "$RUNNER_TEMP/archive.log"
+          echo "status=$status" >> "$GITHUB_OUTPUT"
+          exit 0
+
+      - name: Build archive repair prompt
+        if: ${{ steps.archive.outputs.status != '0' }}
+        env:
+          ISSUE_NUMBER: ${{ steps.prmeta.outputs.issue_number }}
+          CHANGE_ID: ${{ steps.context.outputs.change_id }}
+        run: |
+          python3 scripts/factory/build_prompt.py \
+            --role repair \
+            --issue "$ISSUE_NUMBER" \
+            --change-id "$CHANGE_ID" \
+            --error-file "$RUNNER_TEMP/archive.log" \
+            --output "$RUNNER_TEMP/repair-prompt.md"
+
+      - name: Run OpenCode archive repair
+        id: repair
+        if: ${{ steps.archive.outputs.status != '0' }}
+        env:
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+        run: |
+          set +e
+          opencode run --standalone --auto \
+            --agent factory-repair \
+            --model opencode-go/deepseek-v4.1-flash \
+            "$(cat "$RUNNER_TEMP/repair-prompt.md")" \
+            > "$RUNNER_TEMP/repair-response.md" 2> "$RUNNER_TEMP/repair-error.log"
+          status=$?
+          echo "exit_code=$status" >> "$GITHUB_OUTPUT"
+          if [ "$status" -ne 0 ]; then
+            echo "::warning::Archive repair agent exited with code $status; retrying archive validation."
+          fi
+          exit 0
+
+      - name: Validate repaired change and retry archive
+        id: archive_retry
+        if: ${{ steps.archive.outputs.status != '0' }}
         env:
           CHANGE_ID: ${{ steps.context.outputs.change_id }}
         run: |
           set -euo pipefail
-          openspec archive "$CHANGE_ID" -y > "$RUNNER_TEMP/archive.log" 2>&1
-          cat "$RUNNER_TEMP/archive.log"
+          {
+            echo "=== Initial archive attempt failed ==="
+            cat "$RUNNER_TEMP/archive.log"
+            echo
+            echo "=== After archive repair ==="
+          } > "$RUNNER_TEMP/combined-archive.log"
+          mv "$RUNNER_TEMP/combined-archive.log" "$RUNNER_TEMP/archive.log"
+          python3 scripts/factory/check_scope.py \
+            --role planner \
+            --change-id "$CHANGE_ID" >> "$RUNNER_TEMP/archive.log" 2>&1
+          openspec validate "$CHANGE_ID" --strict >> "$RUNNER_TEMP/archive.log" 2>&1
+          openspec archive "$CHANGE_ID" -y >> "$RUNNER_TEMP/archive.log" 2>&1
+          tail -n 100 "$RUNNER_TEMP/archive.log"
 
       - name: Build archivist prompt
         env:
@@ -277,6 +334,12 @@ jobs:
               cat "$RUNNER_TEMP/validation.md"
               echo
             fi
+            if [ -s "$RUNNER_TEMP/repair-response.md" ]; then
+              echo "## Automatic archive repair"
+              echo
+              cat "$RUNNER_TEMP/repair-response.md"
+              echo
+            fi
             if [ -s "$RUNNER_TEMP/response.md" ]; then
               cat "$RUNNER_TEMP/response.md"
             else
@@ -336,8 +399,8 @@ jobs:
             echo
             echo "The issue stays open and is labeled \`factory:blocked\`; archiving has stopped."
             echo
-            echo "1. Review the archive output above and fix the blocker. For an OpenSpec delta-spec conflict, update the active change's spec under \`openspec/changes/${CHANGE_ID}/specs/\` (for example, copy scenarios listed as missing into the MODIFIED requirement block) and merge that fix."
-            echo "2. Re-run the archive workflow with the merged implementation PR number:"
+            echo "1. Comment \`/factory archive\` on this issue to retry archiving. The factory will attempt an automatic repair of the active OpenSpec change and rerun validation/archiving."
+            echo "2. If the failure still needs manual work, review the archive output above, fix the active change under \`openspec/changes/${CHANGE_ID}/\`, and re-run the archive workflow with the merged implementation PR number:"
             echo "   \`gh workflow run \"Factory / Archive\" --repo ${GITHUB_REPOSITORY} --ref main -f impl_pr=${IMPL_PR}\`"
             echo "3. The issue remains open for the maintainer to close explicitly after \`factory:done\`."
           } > "$RUNNER_TEMP/failure.md"
