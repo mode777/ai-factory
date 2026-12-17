@@ -1,0 +1,831 @@
+name: Factory / Issue Events
+
+on:
+  issues:
+    types: [labeled]
+  issue_comment:
+    types: [created]
+
+permissions: {}
+
+jobs:
+  guard:
+    name: Enforce manual state transitions
+    if: >-
+      ${{
+        github.event_name == 'issues' &&
+        github.event.action == 'labeled' &&
+        startsWith(github.event.label.name, 'factory:') &&
+        github.event.label.name != 'factory:retrospective' &&
+        github.event.label.name != 'factory:intake' &&
+        github.event.label.name != 'factory:ready'
+      }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    concurrency:
+      group: factory-state-guard-${{ github.event.issue.number }}
+      cancel-in-progress: false
+    steps:
+      - name: Check out default branch
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - name: Validate state label change
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          APPLIED_LABEL: ${{ github.event.label.name }}
+        run: |
+          python3 scripts/factory/validate_state.py \
+            --issue "$ISSUE_NUMBER" \
+            --label "$APPLIED_LABEL"
+
+  clarify:
+    name: Clarifier
+    if: >-
+      ${{
+        contains(format(',{0},{1},', github.repository_owner, vars.FACTORY_APPROVERS), format(',{0},', github.event.sender.login)) &&
+        github.event.issue.state == 'open' &&
+        !github.event.issue.pull_request &&
+        (
+          (github.event_name == 'issues' && github.event.action == 'labeled' && github.event.label.name == 'factory:intake') ||
+          (github.event_name == 'issue_comment' && startsWith(github.event.comment.body, '/factory clarify') && contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association))
+        )
+      }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      issues: write
+    concurrency:
+      group: factory-issue-${{ github.event.issue.number }}
+      cancel-in-progress: false
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - name: Validate state and check run
+        id: guard
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_LABEL: ${{ github.event.label.name }}
+        run: |
+          set -euo pipefail
+          echo "run=false" >> "$GITHUB_OUTPUT"
+          if [ "$EVENT_NAME" = "issues" ]; then
+            python3 scripts/factory/validate_state.py \
+              --issue "$ISSUE_NUMBER" \
+              --label "$EVENT_LABEL"
+          fi
+          labels=$(gh issue view "$ISSUE_NUMBER" --repo "$GITHUB_REPOSITORY" --json labels --jq '.labels[].name')
+          printf '%s\n' "$labels"
+          state_labels=$(printf '%s\n' "$labels" | grep -Ex 'factory:(intake|needs-info|ready|spec|spec-review|spec-change|build|verify|review|archive|blocked|done)' || true)
+          state_count=$(printf '%s\n' "$state_labels" | grep -c . || true)
+          if [ "$EVENT_NAME" = "issues" ]; then
+            if [ "$state_count" -eq 1 ] && printf '%s\n' "$state_labels" | grep -qx 'factory:intake'; then
+              echo "run=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "State transition did not leave the issue in factory:intake; skipping clarification."
+            fi
+          elif [ "$state_count" -eq 1 ] && printf '%s\n' "$state_labels" | grep -Eqx 'factory:(intake|needs-info|blocked)'; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Issue is not in a clarification state; skipping."
+          fi
+
+      - name: Set up Node.js
+        if: ${{ steps.guard.outputs.run == 'true' }}
+        uses: actions/setup-node@v6
+        with:
+          node-version: 24
+
+      - name: Install OpenCode CLI
+        if: ${{ steps.guard.outputs.run == 'true' }}
+        run: npm install --global @opencode/cli@2.5.1
+
+      - name: Build clarification prompt
+        if: ${{ steps.guard.outputs.run == 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+        run: |
+          python3 scripts/factory/build_prompt.py \
+            --role clarifier \
+            --issue "$ISSUE_NUMBER" \
+            --output "$RUNNER_TEMP/prompt.md"
+
+      - name: Run OpenCode clarifier
+        id: run
+        if: ${{ steps.guard.outputs.run == 'true' }}
+        env:
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+        run: |
+          set +e
+          opencode run --standalone --auto \
+            --agent factory-clarifier \
+            --model opencode-go/deepseek-v4.1-flash \
+            "$(cat "$RUNNER_TEMP/prompt.md")" \
+            > "$RUNNER_TEMP/response.md" 2> "$RUNNER_TEMP/error.log"
+          status=$?
+          echo "exit_code=$status" >> "$GITHUB_OUTPUT"
+          exit 0
+
+      - name: Comment clarification and mark needs-info
+        if: ${{ always() && steps.guard.outputs.run == 'true' && steps.run.outputs.exit_code == '0' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+        run: |
+          set -euo pipefail
+          {
+            echo "### Factory Clarifier"
+            echo
+            cat "$RUNNER_TEMP/response.md"
+          } > "$RUNNER_TEMP/comment.md"
+          python3 scripts/factory/post_comment.py \
+            --issue "$ISSUE_NUMBER" \
+            --body-file "$RUNNER_TEMP/comment.md"
+          python3 scripts/factory/set_state.py \
+            --issue "$ISSUE_NUMBER" \
+            --state needs-info
+
+      - name: Report failure and block issue
+        if: ${{ always() && steps.guard.outputs.run == 'true' && (steps.run.outputs.exit_code != '0' || failure()) }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          EXIT_CODE: ${{ steps.run.outputs.exit_code }}
+        run: |
+          set +e
+          {
+            echo "### Factory Clarifier failed"
+            echo
+            echo "The clarification run did not complete (exit code: \`${EXIT_CODE:-unknown}\`)."
+            if [ -s "$RUNNER_TEMP/error.log" ]; then
+              echo
+              echo "<details><summary>Error output</summary>"
+              echo
+              echo '```text'
+              tail -c 4000 "$RUNNER_TEMP/error.log"
+              echo
+              echo '```'
+              echo
+              echo "</details>"
+            fi
+            if [ -n "${GITHUB_SERVER_URL:-}" ] && [ -n "${GITHUB_RUN_ID:-}" ]; then
+              echo
+              echo "Workflow run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+            fi
+            echo
+            echo "### Needs human action"
+            echo
+            echo "The issue is labeled \`factory:blocked\` and clarification has stopped."
+            echo
+            echo "1. Review the error above and resolve the blocker."
+            echo "2. Comment \`/factory clarify\` to retry clarification, or \`/factory ready\` to accept the current scope and start planning."
+          } > "$RUNNER_TEMP/failure.md"
+          python3 scripts/factory/post_comment.py \
+            --issue "$ISSUE_NUMBER" \
+            --body-file "$RUNNER_TEMP/failure.md" || true
+          python3 scripts/factory/set_state.py \
+            --issue "$ISSUE_NUMBER" \
+            --state blocked || true
+          exit 1
+
+  plan:
+    name: Planner
+    if: >-
+      ${{
+        contains(format(',{0},{1},', github.repository_owner, vars.FACTORY_APPROVERS), format(',{0},', github.event.sender.login)) &&
+        github.event.issue.state == 'open' &&
+        !github.event.issue.pull_request &&
+        (
+          (github.event_name == 'issues' && github.event.action == 'labeled' && github.event.label.name == 'factory:ready') ||
+          (github.event_name == 'issue_comment' && startsWith(github.event.comment.body, '/factory ready') && contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association))
+        )
+      }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+      statuses: write
+    concurrency:
+      group: factory-issue-${{ github.event.issue.number }}
+      cancel-in-progress: false
+    steps:
+      - name: Check out default branch
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Validate state and check run
+        id: guard
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_LABEL: ${{ github.event.label.name }}
+        run: |
+          set -euo pipefail
+          echo "run=false" >> "$GITHUB_OUTPUT"
+          if [ "$EVENT_NAME" = "issues" ]; then
+            python3 scripts/factory/validate_state.py \
+              --issue "$ISSUE_NUMBER" \
+              --label "$EVENT_LABEL"
+          fi
+          labels=$(gh issue view "$ISSUE_NUMBER" --repo "$GITHUB_REPOSITORY" --json labels --jq '.labels[].name')
+          printf '%s\n' "$labels"
+          state_labels=$(printf '%s\n' "$labels" | grep -Ex 'factory:(intake|needs-info|ready|spec|spec-review|spec-change|build|verify|review|archive|blocked|done)' || true)
+          state_count=$(printf '%s\n' "$state_labels" | grep -c . || true)
+          if [ "$EVENT_NAME" = "issues" ]; then
+            if [ "$state_count" -eq 1 ] && printf '%s\n' "$state_labels" | grep -qx 'factory:ready'; then
+              echo "run=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "State transition did not leave the issue in factory:ready; skipping planner."
+            fi
+          elif [ "$state_count" -eq 1 ] && printf '%s\n' "$state_labels" | grep -Eqx 'factory:(intake|needs-info|ready|blocked|spec-change)'; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Issue is not in a planning-ready state; skipping planner."
+          fi
+
+      - name: Set up Node.js
+        if: ${{ steps.guard.outputs.run == 'true' }}
+        uses: actions/setup-node@v6
+        with:
+          node-version: 24
+
+      - name: Install OpenCode and OpenSpec CLIs
+        if: ${{ steps.guard.outputs.run == 'true' }}
+        run: npm install --global @opencode/cli@2.5.1 @fission-ai/openspec@2.4.1
+
+      - name: Prepare spec branch and identifiers
+        id: prep
+        if: ${{ steps.guard.outputs.run == 'true' }}
+        env:
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          ISSUE_TITLE: ${{ github.event.issue.title }}
+        run: |
+          set -euo pipefail
+          slug=$(python3 - <<'PY'
+          import os, re
+          title = os.environ.get("ISSUE_TITLE", "").lower()
+          slug = re.sub(r"[^a-z0-9]+", "-", title).strip("-")[:40].strip("-")
+          print(slug or "task")
+          PY
+          )
+          change_id="issue-${ISSUE_NUMBER}-${slug}"
+          branch="factory/spec/issue-${ISSUE_NUMBER}"
+          echo "change_id=$change_id" >> "$GITHUB_OUTPUT"
+          echo "branch=$branch" >> "$GITHUB_OUTPUT"
+          git switch -C "$branch" origin/main
+
+      - name: Mark issue as planning
+        if: ${{ steps.guard.outputs.run == 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+        run: |
+          python3 scripts/factory/set_state.py \
+            --issue "$ISSUE_NUMBER" \
+            --state spec
+
+      - name: Build planner prompt
+        if: ${{ steps.guard.outputs.run == 'true' }}
+        env:
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          CHANGE_ID: ${{ steps.prep.outputs.change_id }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 scripts/factory/build_prompt.py \
+            --role planner \
+            --issue "$ISSUE_NUMBER" \
+            --change-id "$CHANGE_ID" \
+            --output "$RUNNER_TEMP/prompt.md"
+
+      - name: Run OpenCode planner
+        id: run
+        if: ${{ steps.guard.outputs.run == 'true' }}
+        env:
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+        run: |
+          set +e
+          opencode run --standalone --auto \
+            --agent factory-planner \
+            --model opencode-go/deepseek-v4.1-flash \
+            "$(cat "$RUNNER_TEMP/prompt.md")" \
+            > "$RUNNER_TEMP/response.md" 2> "$RUNNER_TEMP/error.log"
+          status=$?
+          echo "exit_code=$status" >> "$GITHUB_OUTPUT"
+          exit 0
+
+      - name: Validate planner output and scope
+        if: ${{ steps.guard.outputs.run == 'true' && steps.run.outputs.exit_code == '0' }}
+        env:
+          CHANGE_ID: ${{ steps.prep.outputs.change_id }}
+        run: |
+          set -euo pipefail
+          if [ ! -d "openspec/changes/$CHANGE_ID" ]; then
+            echo "Expected OpenSpec change directory openspec/changes/$CHANGE_ID was not created." >&2
+            exit 1
+          fi
+          python3 scripts/factory/check_scope.py \
+            --role planner \
+            --change-id "$CHANGE_ID"
+          test -f "openspec/changes/$CHANGE_ID/proposal.md"
+          openspec validate "$CHANGE_ID" --strict
+
+      - name: Push spec branch, open PR, and publish gate
+        id: publish
+        if: ${{ steps.guard.outputs.run == 'true' && steps.run.outputs.exit_code == '0' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          ISSUE_TITLE: ${{ github.event.issue.title }}
+          CHANGE_ID: ${{ steps.prep.outputs.change_id }}
+          BRANCH: ${{ steps.prep.outputs.branch }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "spec: issue #${ISSUE_NUMBER}" -m "${ISSUE_TITLE}" -m "OpenSpec change: ${CHANGE_ID}"
+          git fetch origin main
+          git rebase origin/main
+          gh auth setup-git
+          git push --force origin "HEAD:${BRANCH}"
+          head_sha=$(git rev-parse HEAD)
+
+          pr_title="spec: #${ISSUE_NUMBER} ${ISSUE_TITLE}"
+          pr_body_path="$RUNNER_TEMP/pr-body.md"
+          cat > "$pr_body_path" <<EOF
+          ## Intent gate for #${ISSUE_NUMBER}
+
+          OpenSpec change: \`${CHANGE_ID}\`
+
+          This pull request contains planning artifacts only. Review the proposal, delta specs, design, and tasks before merging. Merging starts the implementation workflow.
+
+          Refs #${ISSUE_NUMBER}
+          EOF
+
+          pr_number=$(gh pr list \
+            --repo "$GITHUB_REPOSITORY" \
+            --head "$BRANCH" \
+            --state open \
+            --json number \
+            --jq '.[0].number // empty')
+          if [ -n "$pr_number" ]; then
+            gh pr edit "$pr_number" \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "$pr_title" \
+              --body-file "$pr_body_path"
+          else
+            gh pr create \
+              --repo "$GITHUB_REPOSITORY" \
+              --base main \
+              --head "$BRANCH" \
+              --title "$pr_title" \
+              --body-file "$pr_body_path" >/dev/null
+            pr_number=$(gh pr list \
+              --repo "$GITHUB_REPOSITORY" \
+              --head "$BRANCH" \
+              --state open \
+              --json number \
+              --jq '.[0].number // empty')
+          fi
+          if [ -z "$pr_number" ]; then
+            echo "Could not create or find the spec pull request." >&2
+            exit 1
+          fi
+          echo "pr_number=$pr_number" >> "$GITHUB_OUTPUT"
+
+          gh api \
+            -X POST \
+            "repos/$GITHUB_REPOSITORY/statuses/$head_sha" \
+            -f state=success \
+            -f context=factory/gate \
+            -f description="OpenSpec intent validated; awaiting human review" \
+            -f "target_url=https://github.com/$GITHUB_REPOSITORY/pull/$pr_number" >/dev/null
+
+          {
+            echo "### Spec PR opened for review"
+            echo
+            echo "- OpenSpec change: \`${CHANGE_ID}\`"
+            echo "- PR: https://github.com/${GITHUB_REPOSITORY}/pull/${pr_number}"
+            echo
+            echo "### Needs human action"
+            echo
+            echo "Review and approve the Spec PR, then merge it to start implementation:"
+            echo "- PR: https://github.com/${GITHUB_REPOSITORY}/pull/${pr_number}"
+            echo "- Required check: \`factory/gate\`"
+            echo "- Merging automatically starts the Builder and Verifier workflow."
+            echo
+            cat "$RUNNER_TEMP/response.md"
+          } > "$RUNNER_TEMP/comment.md"
+          python3 scripts/factory/post_comment.py \
+            --issue "$ISSUE_NUMBER" \
+            --body-file "$RUNNER_TEMP/comment.md"
+          python3 scripts/factory/set_state.py \
+            --issue "$ISSUE_NUMBER" \
+            --state spec-review
+
+      - name: Report failure and block issue
+        if: ${{ always() && steps.guard.outputs.run == 'true' && (steps.run.outputs.exit_code != '0' || failure()) }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          EXIT_CODE: ${{ steps.run.outputs.exit_code }}
+        run: |
+          set +e
+          {
+            echo "### Factory Planner failed"
+            echo
+            echo "The planning run did not complete (exit code: \`${EXIT_CODE:-unknown}\`)."
+            if [ -s "$RUNNER_TEMP/error.log" ]; then
+              echo
+              echo "<details><summary>Error output</summary>"
+              echo
+              echo '```text'
+              tail -c 4000 "$RUNNER_TEMP/error.log"
+              echo
+              echo '```'
+              echo
+              echo "</details>"
+            fi
+            if [ -n "${GITHUB_SERVER_URL:-}" ] && [ -n "${GITHUB_RUN_ID:-}" ]; then
+              echo
+              echo "Workflow run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+            fi
+            echo
+            echo "### Needs human action"
+            echo
+            echo "The issue is labeled \`factory:blocked\` and planning has stopped."
+            echo
+            echo "1. Review the error above and resolve the planning problem."
+            echo "2. Comment \`/factory clarify\` to refine the scope, or \`/factory ready\` to retry planning."
+          } > "$RUNNER_TEMP/failure.md"
+          python3 scripts/factory/post_comment.py \
+            --issue "$ISSUE_NUMBER" \
+            --body-file "$RUNNER_TEMP/failure.md" || true
+          python3 scripts/factory/set_state.py \
+            --issue "$ISSUE_NUMBER" \
+            --state blocked || true
+          exit 1
+
+  build:
+    name: Builder and Verifier (/factory build)
+    if: >-
+      ${{
+        contains(format(',{0},{1},', github.repository_owner, vars.FACTORY_APPROVERS), format(',{0},', github.event.sender.login)) &&
+        github.event_name == 'issue_comment' &&
+        github.event.issue.state == 'open' &&
+        startsWith(github.event.comment.body, '/factory build') &&
+        contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association)
+      }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+      statuses: write
+    concurrency:
+      group: factory-build-${{ github.event.issue.number }}
+      cancel-in-progress: false
+    steps:
+      - name: Resolve issue and validate retry request
+        id: guard
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_ISSUE_NUMBER: ${{ github.event.issue.number }}
+          EVENT_IS_PR_COMMENT: ${{ github.event.issue.pull_request != null }}
+        run: |
+          set -euo pipefail
+          echo "run=false" >> "$GITHUB_OUTPUT"
+          if [ "$EVENT_IS_PR_COMMENT" = "true" ]; then
+            head_ref=$(gh pr view "$EVENT_ISSUE_NUMBER" --repo "$GITHUB_REPOSITORY" --json headRefName --jq .headRefName)
+            case "$head_ref" in
+              factory/impl/issue-*) issue="${head_ref#factory/impl/issue-}" ;;
+              *)
+                echo "PR branch is not a factory implementation branch: $head_ref" >&2
+                exit 0
+                ;;
+            esac
+          else
+            issue="$EVENT_ISSUE_NUMBER"
+          fi
+          if ! [[ "$issue" =~ ^[0-9]+$ ]]; then
+            echo "Could not resolve a valid issue number." >&2
+            exit 1
+          fi
+          labels=$(gh issue view "$issue" --repo "$GITHUB_REPOSITORY" --json labels --jq '.labels[].name')
+          state_labels=$(printf '%s\n' "$labels" | grep -Ex 'factory:(intake|needs-info|ready|spec|spec-review|spec-change|build|verify|review|archive|blocked|done)' || true)
+          state_count=$(printf '%s\n' "$state_labels" | grep -c . || true)
+          if [ "$state_count" -ne 1 ] || ! printf '%s\n' "$state_labels" | grep -Eqx 'factory:(blocked|review)'; then
+            echo "Issue #$issue is not in factory:blocked or factory:review; /factory build is unavailable in its current state." >&2
+            exit 0
+          fi
+          echo "issue_number=$issue" >> "$GITHUB_OUTPUT"
+          echo "run=true" >> "$GITHUB_OUTPUT"
+
+      - name: Check out default branch
+        if: ${{ steps.guard.outputs.run == 'true' }}
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Node.js
+        if: ${{ steps.guard.outputs.run == 'true' }}
+        uses: actions/setup-node@v6
+        with:
+          node-version: 24
+
+      - name: Install OpenCode and OpenSpec CLIs
+        if: ${{ steps.guard.outputs.run == 'true' }}
+        run: npm install --global @opencode/cli@2.5.1 @fission-ai/openspec@2.4.1
+
+      - name: Install project dependencies
+        if: ${{ steps.guard.outputs.run == 'true' }}
+        run: |
+          if [[ -f package-lock.json ]]; then
+            npm ci
+          elif [[ -f package.json ]]; then
+            npm install
+          fi
+
+      - name: Resolve OpenSpec change
+        id: context
+        if: ${{ steps.guard.outputs.run == 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE_NUMBER: ${{ steps.guard.outputs.issue_number }}
+        run: |
+          set -euo pipefail
+          mapfile -t changes < <(
+            find openspec/changes -mindepth 1 -maxdepth 1 -type d -name "issue-${ISSUE_NUMBER}-*" -printf '%f\n' | sort
+          )
+          if [ "${#changes[@]}" -ne 1 ]; then
+            echo "Expected exactly one OpenSpec change for issue #${ISSUE_NUMBER}, found ${#changes[@]}." >&2
+            printf '%s\n' "${changes[@]}" >&2
+            exit 1
+          fi
+          echo "change_id=${changes[0]}" >> "$GITHUB_OUTPUT"
+          echo "branch=factory/impl/issue-${ISSUE_NUMBER}" >> "$GITHUB_OUTPUT"
+
+      - name: Run Builder and Verifier loop
+        if: ${{ steps.guard.outputs.run == 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+          ISSUE_NUMBER: ${{ steps.guard.outputs.issue_number }}
+          CHANGE_ID: ${{ steps.context.outputs.change_id }}
+          BRANCH: ${{ steps.context.outputs.branch }}
+        run: python3 scripts/factory/build_loop.py
+
+  review:
+    name: Advisory reviewer
+    if: >-
+      ${{
+        contains(format(',{0},{1},', github.repository_owner, vars.FACTORY_APPROVERS), format(',{0},', github.event.sender.login)) &&
+        github.event_name == 'issue_comment' &&
+        github.event.issue.pull_request != null &&
+        github.event.issue.state == 'open' &&
+        startsWith(github.event.comment.body, '/factory review') &&
+        contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association)
+      }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    concurrency:
+      group: factory-review-${{ github.event.issue.number }}
+      cancel-in-progress: false
+    steps:
+      - name: Resolve pull request
+        id: pr
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.issue.number }}
+        run: |
+          set -euo pipefail
+          data=$(gh pr view "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --json headRefName,headRefOid,baseRefName,url)
+          head_ref=$(printf '%s' "$data" | jq -r .headRefName)
+          head_sha=$(printf '%s' "$data" | jq -r .headRefOid)
+          base_ref=$(printf '%s' "$data" | jq -r .baseRefName)
+          pr_url=$(printf '%s' "$data" | jq -r .url)
+          issue_number=""
+          case "$head_ref" in
+            factory/spec/issue-*)
+              issue_number="${head_ref#factory/spec/issue-}"
+              ;;
+            factory/impl/issue-*)
+              issue_number="${head_ref#factory/impl/issue-}"
+              ;;
+            factory/archive/issue-*)
+              issue_number="${head_ref#factory/archive/issue-}"
+              ;;
+          esac
+          echo "head_ref=$head_ref" >> "$GITHUB_OUTPUT"
+          echo "head_sha=$head_sha" >> "$GITHUB_OUTPUT"
+          echo "base_ref=$base_ref" >> "$GITHUB_OUTPUT"
+          echo "url=$pr_url" >> "$GITHUB_OUTPUT"
+          echo "issue_number=$issue_number" >> "$GITHUB_OUTPUT"
+
+      - name: Check out pull request head
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ steps.pr.outputs.head_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Fetch base branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_REF: ${{ steps.pr.outputs.base_ref }}
+        run: |
+          set -euo pipefail
+          gh auth setup-git
+          git fetch origin "$BASE_REF"
+
+      - name: Resolve OpenSpec change
+        id: context
+        env:
+          ISSUE_NUMBER: ${{ steps.pr.outputs.issue_number }}
+        run: |
+          set -euo pipefail
+          change_id=""
+          if [[ "$ISSUE_NUMBER" =~ ^[0-9]+$ ]] && [ -d openspec ]; then
+            change_id=$(find openspec -mindepth 1 -maxdepth 3 -type d \( -name "issue-${ISSUE_NUMBER}-*" -o -name "*-issue-${ISSUE_NUMBER}-*" \) -printf '%f\n' | sort | head -n 1)
+          fi
+          echo "change_id=$change_id" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 24
+
+      - name: Install OpenCode CLI
+        run: npm install --global @opencode/cli@2.5.1
+
+      - name: Build reviewer prompt
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE_NUMBER: ${{ steps.pr.outputs.issue_number }}
+          CHANGE_ID: ${{ steps.context.outputs.change_id }}
+        run: |
+          set -euo pipefail
+          args=(--role reviewer --output "$RUNNER_TEMP/prompt.md")
+          if [ -n "$ISSUE_NUMBER" ]; then args+=(--issue "$ISSUE_NUMBER"); fi
+          if [ -n "$CHANGE_ID" ]; then args+=(--change-id "$CHANGE_ID"); fi
+          python3 scripts/factory/build_prompt.py "${args[@]}"
+
+      - name: Run OpenCode reviewer
+        id: run
+        env:
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+        run: |
+          set +e
+          opencode run --standalone --auto \
+            --agent factory-reviewer \
+            --model opencode-go/deepseek-v4.1-flash \
+            "$(cat "$RUNNER_TEMP/prompt.md")" \
+            > "$RUNNER_TEMP/response.md" 2> "$RUNNER_TEMP/error.log"
+          status=$?
+          echo "exit_code=$status" >> "$GITHUB_OUTPUT"
+          exit 0
+
+      - name: Post review comment
+        if: ${{ steps.run.outputs.exit_code == '0' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.issue.number }}
+        run: |
+          set -euo pipefail
+          {
+            echo "### Factory Reviewer (advisory)"
+            echo
+            cat "$RUNNER_TEMP/response.md"
+          } > "$RUNNER_TEMP/comment.md"
+          python3 scripts/factory/post_comment.py \
+            --pr "$PR_NUMBER" \
+            --body-file "$RUNNER_TEMP/comment.md"
+
+      - name: Report review failure
+        if: ${{ always() && (steps.run.outputs.exit_code != '0' || failure()) }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.issue.number }}
+          EXIT_CODE: ${{ steps.run.outputs.exit_code }}
+        run: |
+          set +e
+          {
+            echo "### Factory Reviewer failed"
+            echo
+            echo "The advisory review did not complete (exit code: \`${EXIT_CODE:-unknown}\`)."
+            if [ -s "$RUNNER_TEMP/error.log" ]; then
+              echo
+              echo '```text'
+              tail -c 4000 "$RUNNER_TEMP/error.log"
+              echo
+              echo '```'
+            fi
+            echo
+            echo "### Needs human action"
+            echo
+            echo "Review the error above, then comment \`/factory review\` on this PR to retry the advisory review."
+          } > "$RUNNER_TEMP/failure.md"
+          python3 scripts/factory/post_comment.py \
+            --pr "$PR_NUMBER" \
+            --body-file "$RUNNER_TEMP/failure.md" || true
+          exit 1
+
+  archive_command:
+    name: Retry archive for blocked issue
+    if: >-
+      ${{
+        contains(format(',{0},{1},', github.repository_owner, vars.FACTORY_APPROVERS), format(',{0},', github.event.sender.login)) &&
+        github.event_name == 'issue_comment' &&
+        github.event.issue.state == 'open' &&
+        !github.event.issue.pull_request &&
+        startsWith(github.event.comment.body, '/factory archive') &&
+        contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association)
+      }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: write
+      contents: read
+      issues: write
+      pull-requests: read
+    concurrency:
+      group: factory-archive-command-${{ github.event.issue.number }}
+      cancel-in-progress: false
+    steps:
+      - name: Validate issue state and dispatch archive workflow
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+        run: |
+          set -euo pipefail
+          labels=$(gh issue view "$ISSUE_NUMBER" --repo "$GITHUB_REPOSITORY" --json labels --jq '.labels[].name')
+          state_labels=$(printf '%s\n' "$labels" | grep -Ex 'factory:(intake|needs-info|ready|spec|spec-review|spec-change|build|verify|review|archive|blocked|done)' || true)
+          state_count=$(printf '%s\n' "$state_labels" | grep -c . || true)
+          if [ "$state_count" -ne 1 ] || ! printf '%s\n' "$state_labels" | grep -Eqx 'factory:(blocked|archive)'; then
+            echo "Issue #$ISSUE_NUMBER is not factory:blocked or factory:archive; /factory archive is unavailable in its current state." >&2
+            exit 0
+          fi
+          impl_branch="factory/impl/issue-${ISSUE_NUMBER}"
+          impl_pr=$(gh pr list \
+            --repo "$GITHUB_REPOSITORY" \
+            --head "$impl_branch" \
+            --state merged \
+            --json number \
+            --jq '.[0].number // empty')
+          if [ -z "$impl_pr" ]; then
+            echo "No merged implementation PR found for branch $impl_branch." >&2
+            exit 1
+          fi
+          if gh workflow run "Factory / Archive" \
+            --repo "$GITHUB_REPOSITORY" \
+            --ref main \
+            -f impl_pr="$impl_pr"; then
+            {
+              echo "### Factory archive retry started"
+              echo
+              echo "Started \`Factory / Archive\` for merged implementation PR #${impl_pr}. The factory will retry archiving, attempt automatic repair of the active OpenSpec change if validation blocks archiving, and comment with the Archive PR or clear next steps."
+            } > "$RUNNER_TEMP/comment.md"
+          else
+            {
+              echo "### Factory archive retry could not start"
+              echo
+              echo "### Needs human action"
+              echo
+              echo "The workflow dispatch failed. Re-run \`Factory / Archive\` manually with \`impl_pr=${impl_pr}\` from the Actions tab or with:"
+              echo
+              echo "\`gh workflow run \"Factory / Archive\" --repo ${GITHUB_REPOSITORY} --ref main -f impl_pr=${impl_pr}\`"
+            } > "$RUNNER_TEMP/comment.md"
+          fi
+          gh issue comment "$ISSUE_NUMBER" \
+            --repo "$GITHUB_REPOSITORY" \
+            --body-file "$RUNNER_TEMP/comment.md"
+          if [ -s "$RUNNER_TEMP/comment.md" ] && grep -q "could not start" "$RUNNER_TEMP/comment.md"; then
+            exit 1
+          fi

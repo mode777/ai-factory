@@ -3,8 +3,6 @@ name: Factory / Build and Verify
 on:
   pull_request:
     types: [closed]
-  issue_comment:
-    types: [created]
   workflow_dispatch:
     inputs:
       spec_pr:
@@ -23,7 +21,7 @@ permissions:
   statuses: write
 
 concurrency:
-  group: factory-build-${{ github.event.pull_request.number || inputs.spec_pr || inputs.issue || github.event.issue.number }}
+  group: factory-build-${{ github.event.pull_request.number || inputs.spec_pr || inputs.issue }}
   cancel-in-progress: false
 
 jobs:
@@ -37,20 +35,17 @@ jobs:
         ) &&
         (
           (github.event_name == 'pull_request' && github.event.pull_request.merged == true && startsWith(github.event.pull_request.head.ref, 'factory/spec/issue-')) ||
-          github.event_name == 'workflow_dispatch' ||
-          (github.event_name == 'issue_comment' && github.event.issue.state == 'open' && startsWith(github.event.comment.body, '/factory build') && contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association))
+          github.event_name == 'workflow_dispatch'
         )
       }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
-      - name: Resolve issue and validate retry request
+      - name: Resolve issue
         id: guard
         env:
           GH_TOKEN: ${{ github.token }}
           EVENT_NAME: ${{ github.event_name }}
-          EVENT_ISSUE_NUMBER: ${{ github.event.issue.number }}
-          EVENT_IS_PR_COMMENT: ${{ github.event.issue.pull_request != null }}
           EVENT_HEAD_REF: ${{ github.event.pull_request.head.ref }}
           INPUT_PR: ${{ inputs.spec_pr }}
           INPUT_ISSUE: ${{ inputs.issue }}
@@ -69,24 +64,6 @@ jobs:
             else
               echo "Provide either the issue or spec_pr workflow input." >&2
               exit 1
-            fi
-          elif [ "$EVENT_NAME" = "issue_comment" ]; then
-            if [ "$EVENT_IS_PR_COMMENT" = "true" ]; then
-              head_ref=$(gh pr view "$EVENT_ISSUE_NUMBER" --repo "$GITHUB_REPOSITORY" --json headRefName --jq .headRefName)
-              case "$head_ref" in
-                factory/impl/issue-*) issue="${head_ref#factory/impl/issue-}" ;;
-                *)
-                  echo "PR branch is not a factory implementation branch: $head_ref" >&2
-                  exit 0
-                  ;;
-              esac
-            else
-              issue="$EVENT_ISSUE_NUMBER"
-            fi
-            labels=$(gh issue view "$issue" --repo "$GITHUB_REPOSITORY" --json labels --jq '.labels[].name')
-            if ! printf '%s\n' "$labels" | grep -Eqx 'factory:(blocked|review)'; then
-              echo "Issue #$issue is not factory:blocked or factory:review; /factory build is unavailable in its current state." >&2
-              exit 0
             fi
           fi
           if ! [[ "$issue" =~ ^[0-9]+$ ]]; then

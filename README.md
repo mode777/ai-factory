@@ -117,11 +117,11 @@ Role behavior lives in `.opencode/agents/factory-*.md`; OpenSpec skills live in 
 
 | Role | Workflow | Responsibility | Can write |
 |---|---|---|---|
-| **Clarifier** | `Factory / Clarify` | Ask only blocking issue questions, record assumptions | Issue comments/labels only (agent is read-only) |
-| **Planner** | `Factory / Spec` | Create the OpenSpec proposal, delta specs, design, and tasks | Only `openspec/changes/<change-id>/` (validated by wrapper) |
-| **Builder** | `Factory / Build and Verify` | Implement OpenSpec tasks, sync latest `main` and resolve merge conflicts, check off tasks, run project checks | Application/tests and task checkboxes; factory files are blocked |
+| **Clarifier** | `Factory / Issue Events` | Ask only blocking issue questions, record assumptions | Issue comments/labels only (agent is read-only) |
+| **Planner** | `Factory / Issue Events` | Create the OpenSpec proposal, delta specs, design, and tasks | Only `openspec/changes/<change-id>/` (validated by wrapper) |
+| **Builder** | `Factory / Issue Events`, `Factory / Build and Verify` | Implement OpenSpec tasks, sync latest `main` and resolve merge conflicts, check off tasks, run project checks | Application/tests and task checkboxes; factory files are blocked |
 | **Verifier** | `Factory / Build and Verify` | Fresh independent session: run checks/OpenSpec validation and check every scenario | None (wrapper resets any test artifacts) |
-| **Reviewer** | `Factory / Reviewer` | Advisory review of a PR, triggered by `/factory review` on the PR | PR comment only |
+| **Reviewer** | `Factory / Issue Events` | Advisory review of a PR, triggered by `/factory review` on the PR | PR comment only |
 | **Archivist** | `Factory / Archive` | Workflow runs `openspec archive` deterministically; agent verifies/summarizes | None (agent is read-only; wrapper moves specs/archive via CLI) |
 | **Repair** | `Factory / Archive` | When archive validation fails, repair the active OpenSpec change artifacts so deterministic archive can succeed | Only `openspec/changes/<change-id>/` (validated by wrapper) |
 | **Retrospective** | `Factory / Weekly Retrospective` | Review issues handled in the last 7 days and propose concrete AI-factory improvements | None (agent is read-only; wrapper posts a new issue) |
@@ -131,7 +131,7 @@ Role behavior lives in `.opencode/agents/factory-*.md`; OpenSpec skills live in 
 
 | Trigger | Effect |
 |---|---|
-| Issue form submitted | Nothing runs and no factory label is applied; maintainer review required |
+| Issue template submitted | Nothing runs and no factory label is applied; maintainer review required |
 | Maintainer applies `factory:intake` | Approved actor check passes; Clarifier runs |
 | `/factory clarify` (approved actor) | Re-run Clarifier while in `intake`, `needs-info`, or `blocked` |
 | `/factory ready` or `factory:ready` label (approved actor) | Start Planner and open the Spec PR |
@@ -144,7 +144,7 @@ Triggering roles also require the event sender to be the repository owner or lis
 
 Exclusive issue state labels: `factory:intake`, `factory:needs-info`, `factory:ready`, `factory:spec`, `factory:spec-review`, `factory:spec-change`, `factory:build`, `factory:verify`, `factory:review`, `factory:archive`, `factory:blocked`, `factory:done`.
 
-States and legal transitions are defined once in `scripts/factory/state_machine.py`. `set_state.py` validates automation transitions and keeps one state label; `Factory / State Guard` validates manual state-label changes, removes illegal or duplicate state labels, and comments with the allowed next states.
+States and legal transitions are defined once in `scripts/factory/state_machine.py`. `set_state.py` validates automation transitions and keeps one state label; `Factory / Issue Events` validates Clarifier/Planner label transitions inside their jobs and keeps a fallback guard job for other manual state labels, removing illegal or duplicate state labels and commenting with the allowed next states.
 
 The weekly retrospective labels its generated issue `factory:retrospective` and excludes those issues from future digests to avoid feedback loops. `factory:retrospective` is a non-state label and is preserved by state changes.
 
@@ -152,16 +152,12 @@ The weekly retrospective labels its generated issue `factory:retrospective` and 
 
 | Workflow | Trigger | Purpose |
 |---|---|---|
-| `.github/workflows/factory-clarify.yml` | Maintainer applies `factory:intake`, `/factory clarify` | Clarifier comment and `needs-info` state |
-| `.github/workflows/factory-state-guard.yml` | Manual `factory:*` state label applied | Enforce one state label and legal transitions; reject invalid changes with guidance |
-| `.github/workflows/factory-spec.yml` | `factory:ready` label, `/factory ready` | Planner -> OpenSpec change -> Spec PR + `factory/gate` |
-| `.github/workflows/factory-build.yml` | Merged `factory/spec/issue-*` PR, `/factory build`, or manual dispatch | Builder/Verifier loop (syncs `main`, resolves conflicts) -> Implementation PR |
+| `.github/workflows/factory-issue.yml` | Issue state labels (`factory:intake`, `factory:ready`, manual `factory:*`) and `/factory clarify`, `/factory ready`, `/factory build`, `/factory review`, `/factory archive` comments | Single issue event router: validates/normalizes state and runs Clarifier, Planner, Builder command, Reviewer, or Archive retry; fallback guard rejects illegal manual state changes |
+| `.github/workflows/factory-build.yml` | Merged `factory/spec/issue-*` PR or manual dispatch | Builder/Verifier loop (syncs `main`, resolves conflicts) -> Implementation PR |
 | `.github/workflows/factory-sync-conflicts.yml` | Push to `main`, manual dispatch | Detect conflicting open implementation and archive PRs and automatically start a Builder or Archive retry |
 | `.github/workflows/factory-archive.yml` | Merged `factory/impl/issue-*` PR (or manual dispatch) | Archivist -> Archive PR; auto-repairs change artifacts if archive validation fails |
-| `.github/workflows/factory-archive-command.yml` | `/factory archive` on an issue | Dispatch an archive retry for a blocked/archive-state issue |
 | `.github/workflows/factory-finalize.yml` | Merged `factory/archive/issue-*` PR | Mark issue `factory:done` and close it after the Archive PR merges |
 | `.github/workflows/factory-pr-check.yml` | Human PR updates (`synchronize`/`ready_for_review`), manual dispatch | Deterministic checks + publish `factory/gate` status on human pushes |
-| `.github/workflows/factory-reviewer.yml` | `/factory review` on a PR | Advisory Reviewer comment |
 | `.github/workflows/factory-retrospective.yml` | Weekly schedule (Monday 07:00 UTC), manual dispatch (`dry_run` supported) | Feed issues handled in the last 7 days to OpenCode and open a `factory:retrospective` issue with AI-factory improvements; post nothing when no issues were handled |
 
 All CLIs are pinned: `@opencode/cli@2.5.1`, `@fission-ai/openspec@2.4.1`, and `@opencode/cli` runs the model `opencode-go/deepseek-v4.1-flash` (DeepSeek V4.1 Flash 1214). The `OPENCODE_API_KEY` repository secret is required.
