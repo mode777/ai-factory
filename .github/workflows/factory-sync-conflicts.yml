@@ -1,0 +1,108 @@
+name: Factory / Sync Conflicts
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  actions: write
+  contents: read
+  issues: write
+  pull-requests: write
+
+concurrency:
+  group: factory-sync-conflicts
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    name: Auto-resolve conflicted implementation PRs
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Find and recover conflicted factory PRs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          prs=$(gh pr list \
+            --repo "$GITHUB_REPOSITORY" \
+            --state open \
+            --json number,headRefName \
+            --jq '.[] | select(.headRefName | startswith("factory/impl/issue-")) | [.number, .headRefName] | @tsv')
+          if [ -z "$prs" ]; then
+            echo "No open factory implementation PRs."
+            exit 0
+          fi
+
+          printf '%s\n' "$prs" | while IFS=$'\t' read -r pr_number head_ref; do
+            [ -n "$pr_number" ] || continue
+            issue="${head_ref#factory/impl/issue-}"
+            if ! [[ "$issue" =~ ^[0-9]+$ ]]; then
+              continue
+            fi
+
+            mergeable="UNKNOWN"
+            merge_state="UNKNOWN"
+            for _ in 1 2 3 4 5; do
+              merge_data=$(gh pr view "$pr_number" \
+                --repo "$GITHUB_REPOSITORY" \
+                --json mergeable,mergeStateStatus \
+                --jq '[.mergeable, .mergeStateStatus] | @tsv')
+              mergeable=$(printf '%s' "$merge_data" | cut -f1)
+              merge_state=$(printf '%s' "$merge_data" | cut -f2)
+              if [ "$mergeable" != "UNKNOWN" ]; then
+                break
+              fi
+              sleep 3
+            done
+            if [ "$mergeable" != "CONFLICTING" ] && [ "$merge_state" != "DIRTY" ]; then
+              echo "PR #$pr_number is not conflicted ($mergeable/$merge_state); skipping."
+              continue
+            fi
+
+            issue_data=$(gh issue view "$issue" \
+              --repo "$GITHUB_REPOSITORY" \
+              --json state,labels \
+              --jq '[.state, ([.labels[].name] | join(","))] | @tsv')
+            issue_state=$(printf '%s' "$issue_data" | cut -f1)
+            label_list=$(printf '%s' "$issue_data" | cut -f2)
+            labels=",$label_list,"
+            if [ "$issue_state" != "OPEN" ]; then
+              echo "Issue #$issue is $issue_state; skipping."
+              continue
+            fi
+            if [[ "$labels" == *",factory:build,"* || "$labels" == *",factory:verify,"* || "$labels" == *",factory:done,"* || "$labels" == *",factory:archive,"* || "$labels" == *",factory:blocked,"* ]]; then
+              echo "Issue #$issue is in state [$label_list]; skipping automatic sync."
+              continue
+            fi
+
+            echo "PR #$pr_number conflicts with main; dispatching Builder retry for issue #$issue."
+            body="$RUNNER_TEMP/conflict-comment.md"
+            if gh workflow run "Factory / Build and Verify" \
+              --repo "$GITHUB_REPOSITORY" \
+              --ref main \
+              -f issue="$issue"; then
+              {
+                echo "### Factory conflict recovery started"
+                echo
+                echo "This PR conflicts with \`main\`. The factory has automatically started \`Factory / Build and Verify\` for issue #$issue."
+                echo
+                echo "It will reuse this PR branch, merge the latest \`main\`, resolve conflicts with the Builder, and re-run deterministic checks and independent verification. A new human approval is required if the branch changes."
+              } > "$body"
+            else
+              {
+                echo "### Factory PR blocked by merge conflict"
+                echo
+                echo "This PR conflicts with \`main\` and the factory could not start an automatic retry."
+                echo
+                echo "### Needs human action"
+                echo
+                echo "Comment \`/factory build\` on this PR or issue #$issue to sync \`main\` and resolve the conflicts automatically."
+              } > "$body"
+            fi
+            gh pr comment "$pr_number" \
+              --repo "$GITHUB_REPOSITORY" \
+              --body-file "$body"
+          done

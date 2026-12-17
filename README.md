@@ -58,6 +58,8 @@ Then replace the project-specific placeholders in `openspec/config.yaml` and `sc
 
 Keep it fast, non-interactive, and safe to rerun. Agents are blocked from editing it, so a human must approve changes to the checks. By default it runs `npm test` and `npm run lint` when those scripts exist in `package.json`; add your project's commands for other languages instead.
 
+The PR check and build workflows install npm dependencies automatically when `package-lock.json` or `package.json` exists at the repository root. Adjust the "Install project dependencies" steps for other package managers.
+
 `openspec/config.yaml` holds project context and OpenSpec rules used when planning and implementing changes. Main specs live under `openspec/specs/`.
 
 ## How the factory flows
@@ -81,6 +83,7 @@ GATE 1: Spec PR
         ▼
 Builder + Verifier loop (up to 3 attempts)
    Builder implements tasks on factory/impl/issue-<n>
+   Branch syncs latest main; Builder resolves merge conflicts when possible
    Deterministic checks + independent Verifier run in fresh sessions
    opens Implementation PR (Closes #n) once changes exist
         │
@@ -100,6 +103,10 @@ GATE 3: Archive PR
 Finalize ──► comment + factory:done
 ```
 
+Every blocked issue/PR comment includes a **Needs human action** section with the cause, relevant links, and exact recovery commands. When a Spec, Implementation, or Archive PR is ready, the factory posts an explicit approval-and-merge checklist naming the `factory/gate` requirement.
+
+Implementation branches merge the latest `main` before verification. Merge conflicts are left for the Builder to resolve while preserving both changes, then checks and verification rerun. If `main` advances while an implementation PR is open, `Factory / Sync Conflicts` detects conflicted implementation PRs and automatically starts a Builder retry. If automatic resolution fails after 3 attempts, the issue is labeled `factory:blocked` with clear next steps; commenting `/factory build` on the issue or PR retries the existing branch.
+
 ## Roles
 
 Role behavior lives in `.opencode/agents/factory-*.md`; OpenSpec skills live in `.agents/skills/` and are committed to the repo.
@@ -108,7 +115,7 @@ Role behavior lives in `.opencode/agents/factory-*.md`; OpenSpec skills live in 
 |---|---|---|---|
 | **Clarifier** | `Factory / Clarify` | Ask only blocking issue questions, record assumptions | Issue comments/labels only (agent is read-only) |
 | **Planner** | `Factory / Spec` | Create the OpenSpec proposal, delta specs, design, and tasks | Only `openspec/changes/<change-id>/` (validated by wrapper) |
-| **Builder** | `Factory / Build and Verify` | Implement OpenSpec tasks, check off tasks, run project checks | Application/tests and task checkboxes; factory files are blocked |
+| **Builder** | `Factory / Build and Verify` | Implement OpenSpec tasks, sync latest `main` and resolve merge conflicts, check off tasks, run project checks | Application/tests and task checkboxes; factory files are blocked |
 | **Verifier** | `Factory / Build and Verify` | Fresh independent session: run checks/OpenSpec validation and check every scenario | None (wrapper resets any test artifacts) |
 | **Reviewer** | `Factory / Reviewer` | Advisory review of a PR, triggered by `/factory review` on the PR | PR comment only |
 | **Archivist** | `Factory / Archive` | Workflow runs `openspec archive` deterministically; agent verifies/summarizes | None (agent is read-only; wrapper moves specs/archive via CLI) |
@@ -122,8 +129,9 @@ Role behavior lives in `.opencode/agents/factory-*.md`; OpenSpec skills live in 
 | Maintainer applies `factory:intake` | Approved actor check passes; Clarifier runs |
 | `/factory clarify` (approved actor) | Re-run Clarifier while in `intake`, `needs-info`, or `blocked` |
 | `/factory ready` or `factory:ready` label (approved actor) | Start Planner and open the Spec PR |
+| `/factory build` on an issue or implementation PR (approved actor) | Retry the existing implementation branch when the issue is `factory:blocked` or `factory:review`; syncs `main`, resolves conflicts, and reruns checks/Verifier |
 | `/factory review` on a PR (approved actor) | Run the advisory Reviewer |
-| Issue label `factory:blocked` | Automation stops; inspect comments/logs, then `/factory ready` to retry planning |
+| Issue label `factory:blocked` | Automation stops and posts a **Needs human action** comment; use `/factory clarify` or `/factory ready` for planning blockers, or `/factory build` for implementation blockers |
 
 Triggering roles also require the event sender to be the repository owner or listed in the optional `FACTORY_APPROVERS` repository Actions variable (comma-separated logins, no spaces). GitHub permits users with triage or higher to apply labels; the workflow actor check narrows triggering to the allowlist.
 
@@ -135,7 +143,8 @@ Exclusive issue state labels: `factory:intake`, `factory:needs-info`, `factory:r
 |---|---|---|
 | `.github/workflows/factory-clarify.yml` | Maintainer applies `factory:intake`, `/factory clarify` | Clarifier comment and `needs-info` state |
 | `.github/workflows/factory-spec.yml` | `factory:ready` label, `/factory ready` | Planner -> OpenSpec change -> Spec PR + `factory/gate` |
-| `.github/workflows/factory-build.yml` | Merged `factory/spec/issue-*` PR (or manual dispatch) | Builder/Verifier loop -> Implementation PR |
+| `.github/workflows/factory-build.yml` | Merged `factory/spec/issue-*` PR, `/factory build`, or manual dispatch | Builder/Verifier loop (syncs `main`, resolves conflicts) -> Implementation PR |
+| `.github/workflows/factory-sync-conflicts.yml` | Push to `main`, manual dispatch | Detect conflicting open implementation PRs and automatically start a Builder retry |
 | `.github/workflows/factory-archive.yml` | Merged `factory/impl/issue-*` PR (or manual dispatch) | Archivist -> Archive PR |
 | `.github/workflows/factory-finalize.yml` | Merged `factory/archive/issue-*` PR | Mark issue `factory:done` |
 | `.github/workflows/factory-pr-check.yml` | Human PR updates (`synchronize`/`ready_for_review`), manual dispatch | Deterministic checks + publish `factory/gate` status on human pushes |
@@ -175,14 +184,15 @@ The factory intentionally works with the built-in `GITHUB_TOKEN`:
 - The GitHub token is only passed to wrapper steps, not to OpenCode; the child agent environment is allowlisted to runtime basics plus `OPENCODE_API_KEY`. The model key is still present in the agent process, so treat approved issues and merged specs as trusted-but-reviewed input; keep the repository private if arbitrary public input could ever reach a shell-enabled role.
 - Branch protection and human approvals are the merge gate. Agents can open branches/PRs, comment, and label, but cannot push to `main` or approve/merge.
 - The Verifier is a fresh session and deterministic checks (`scripts/factory/checks.sh`, `openspec validate --strict`, and task-completion checks) are run outside the agent as well.
-- Builder/Verifier attempts are capped at 3; failures set `factory:blocked` for human inspection.
+- Merge conflicts are resolved automatically when possible: the build loop merges latest `main` before verification and hands conflicts to the Builder; `Factory / Sync Conflicts` retries conflicting open implementation PRs. Human approval and merge remain required at every gate.
+- Builder/Verifier attempts are capped at 3; failures set `factory:blocked` and post clear next steps for human intervention.
 
 ## Repo layout
 
 ```text
 .github/
   ISSUE_TEMPLATE/          # feature.yml, bug.yml, config.yml
-  workflows/               # factory role workflows + PR gate
+  workflows/               # factory role workflows + PR gate + conflict sync
 .opencode/agents/          # factory-clarifier, planner, builder, verifier, reviewer, archivist
 .agents/skills/            # OpenSpec 2.x skills (project-scoped)
 openspec/
@@ -196,6 +206,6 @@ scripts/factory/
   set_state.py             # exclusive factory state labels
   post_comment.py          # truncated issue/PR comments
   post_status.py           # factory/gate commit status
-  build_loop.py            # Builder/Verifier loop, task checks, PR and gate publishing
+  build_loop.py            # Builder/Verifier loop, main sync/conflict resolution, task checks, PR and gate publishing
   setup-repo.sh            # labels, optional main branch protection, PR permissions
 ```

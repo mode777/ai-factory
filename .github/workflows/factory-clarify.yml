@@ -143,6 +143,13 @@ jobs:
               echo
               echo "Workflow run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
             fi
+            echo
+            echo "### Needs human action"
+            echo
+            echo "The issue is labeled \`factory:blocked\` and clarification has stopped."
+            echo
+            echo "1. Review the error above and resolve the blocker."
+            echo "2. Comment \`/factory clarify\` to retry clarification, or \`/factory ready\` to accept the current scope and start planning."
           } > "$RUNNER_TEMP/failure.md"
           python3 scripts/factory/post_comment.py \
             --issue "$ISSUE_NUMBER" \

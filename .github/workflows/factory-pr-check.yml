@@ -13,7 +13,7 @@ on:
 permissions:
   contents: read
   issues: read
-  pull-requests: read
+  pull-requests: write
   statuses: write
 
 concurrency:
@@ -72,6 +72,15 @@ jobs:
 
       - name: Install OpenSpec CLI
         run: npm install --global @fission-ai/openspec@2.4.1
+
+      - name: Install project dependencies
+        # Adjust this step if your project uses a different package manager.
+        run: |
+          if [[ -f package-lock.json ]]; then
+            npm ci
+          elif [[ -f package.json ]]; then
+            npm install
+          fi
 
       - name: Run deterministic checks
         id: check
@@ -169,6 +178,43 @@ jobs:
             -f context=factory/gate \
             -f "description=$description" \
             -f "target_url=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" >/dev/null
+
+      - name: Post failure guidance
+        if: ${{ steps.check.outputs.ok != 'true' && steps.pr.outputs.number != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ steps.pr.outputs.number }}
+          HEAD_REF: ${{ steps.pr.outputs.head_ref }}
+        run: |
+          set -euo pipefail
+          body="$RUNNER_TEMP/failure-comment.md"
+          {
+            echo "### Factory PR check blocked"
+            echo
+            echo "Deterministic checks, scope validation, or OpenSpec validation failed for this pull request."
+            echo
+            echo "### Needs human action"
+            echo
+            echo "1. Review the check output below and the workflow run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+            echo "2. Fix the problem and push an update to this PR; the checks rerun automatically."
+            case "$HEAD_REF" in
+              factory/impl/issue-*)
+                echo "3. If the branch conflicts with \`main\`, comment \`/factory build\` on this PR or its linked issue. The factory will sync \`main\` and let the Builder resolve conflicts automatically."
+                ;;
+            esac
+            echo
+            echo "<details><summary>Check output</summary>"
+            echo
+            echo '```text'
+            tail -c 12000 "$RUNNER_TEMP/checks.log" 2>/dev/null || true
+            echo
+            echo '```'
+            echo
+            echo "</details>"
+          } > "$body"
+          gh pr comment "$PR_NUMBER" \
+            --repo "$GITHUB_REPOSITORY" \
+            --body-file "$body"
 
       - name: Fail when checks failed
         if: ${{ steps.check.outputs.ok != 'true' }}

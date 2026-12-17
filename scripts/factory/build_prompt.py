@@ -141,13 +141,34 @@ the files you created.
 """
 
 
+def conflict_block(conflict_files: list[str] | None) -> str:
+    if not conflict_files:
+        return ""
+    files = "\n".join(f"- `{path}`" for path in conflict_files)
+    return f"""
+## Merge conflict with latest main
+
+The workflow wrapper merged `origin/main` into this branch to keep the pull request
+current, and left the merge in progress because these files conflict:
+
+{files}
+
+Resolve every conflict so both this approved change and the current `main` behavior
+remain correct. Edit the conflicted files in the working tree and leave the merge in
+progress; do not run `git merge --abort`, `git reset`, `git commit`, or `git push`.
+After resolving the conflicts, run the relevant checks and continue any remaining tasks.
+"""
+
+
 def builder_prompt(
     issue_number: int,
     change_id: str,
     attempt: int,
     feedback_path: str | None = None,
+    conflict_files: list[str] | None = None,
 ) -> str:
     feedback = feedback_block(feedback_path)
+    conflict = conflict_block(conflict_files)
     return f"""You are the Factory Builder. Implement an approved OpenSpec change
 task by task. You write application code and tests; you do not redesign the plan.
 
@@ -167,7 +188,7 @@ task by task. You write application code and tests; you do not redesign the plan
 - Check off each completed task checkbox in `tasks.md`.
 - Run `bash scripts/factory/checks.sh` and fix failures. Keep the change minimal,
   idiomatic for this project, and aligned with `openspec/specs/`.
-{feedback}
+{conflict}{feedback}
 ## Hard constraints
 
 - Do not modify `.github/`, `.opencode/`, `.agents/`, `scripts/factory/`,
@@ -280,6 +301,7 @@ def main() -> int:
     parser.add_argument("--change-id")
     parser.add_argument("--attempt", type=int, default=1)
     parser.add_argument("--feedback-file")
+    parser.add_argument("--conflict-file", action="append", dest="conflict_files", default=[])
     parser.add_argument("--output", required=True)
     args = parser.parse_args()
 
@@ -293,7 +315,13 @@ def main() -> int:
     elif args.role == "planner":
         prompt = planner_prompt(args.issue, args.change_id)
     elif args.role == "builder":
-        prompt = builder_prompt(args.issue, args.change_id, args.attempt, args.feedback_file)
+        prompt = builder_prompt(
+            args.issue,
+            args.change_id,
+            args.attempt,
+            args.feedback_file,
+            args.conflict_files,
+        )
     elif args.role == "verifier":
         prompt = verifier_prompt(args.change_id, args.attempt)
     elif args.role == "reviewer":

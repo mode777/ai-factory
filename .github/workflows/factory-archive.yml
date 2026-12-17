@@ -259,6 +259,13 @@ jobs:
             echo "- Archived change: \`${CHANGE_ID}\`"
             echo "- PR: https://github.com/${GITHUB_REPOSITORY}/pull/${pr_number}"
             echo
+            echo "### Needs human action"
+            echo
+            echo "Review and approve the Archive PR, then merge it to finalize the issue:"
+            echo "- PR: https://github.com/${GITHUB_REPOSITORY}/pull/${pr_number}"
+            echo "- Required check: \`factory/gate\`"
+            echo "- Merging moves the issue to \`factory:done\` and posts the completion summary."
+            echo
             if [ -s "$RUNNER_TEMP/response.md" ]; then
               cat "$RUNNER_TEMP/response.md"
             else
@@ -311,6 +318,13 @@ jobs:
               echo
               echo "Workflow run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
             fi
+            echo
+            echo "### Needs human action"
+            echo
+            echo "The issue is labeled \`factory:blocked\` and archiving has stopped."
+            echo
+            echo "1. Review the error above and resolve the blocker."
+            echo "2. Re-run the \`Factory / Archive\` workflow with the merged implementation PR number, or ask the factory to re-check the archive step."
           } > "$RUNNER_TEMP/failure.md"
           python3 scripts/factory/post_comment.py \
             --issue "$ISSUE_NUMBER" \

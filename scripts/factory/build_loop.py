@@ -116,7 +116,13 @@ def set_status(sha: str, state: str, description: str, pr_number: str = "") -> N
     run(args, check=False)
 
 
-def build_prompt(role: str, attempt: int, output: Path, feedback: Path | None = None) -> None:
+def build_prompt(
+    role: str,
+    attempt: int,
+    output: Path,
+    feedback: Path | None = None,
+    conflict_files: list[str] | None = None,
+) -> None:
     cmd = [
         sys.executable,
         "scripts/factory/build_prompt.py",
@@ -133,6 +139,8 @@ def build_prompt(role: str, attempt: int, output: Path, feedback: Path | None = 
     ]
     if feedback and feedback.exists():
         cmd.extend(["--feedback-file", str(feedback)])
+    for path in conflict_files or []:
+        cmd.extend(["--conflict-file", path])
     run(cmd)
 
 
@@ -203,6 +211,63 @@ def run_agent(agent: str, prompt_file: Path, output_file: Path, error_file: Path
 def git_has_changes() -> bool:
     result = run(["git", "status", "--porcelain"])
     return bool(result.stdout.strip())
+
+
+def unmerged_files() -> list[str]:
+    result = run(["git", "diff", "--name-only", "--diff-filter=U"], check=False)
+    return [line.strip() for line in result.stdout.splitlines() if line.strip()]
+
+
+def merge_in_progress() -> bool:
+    result = run(["git", "rev-parse", "-q", "--verify", "MERGE_HEAD"], check=False)
+    return result.returncode == 0
+
+
+def merge_latest_main() -> tuple[str, list[str], str]:
+    """Merge origin/main into the current branch.
+
+    Returns (status, conflict_files, output) where status is "merged", "conflict",
+    or "error". A conflict leaves the merge in progress so the Builder can resolve it.
+    """
+    fetch = run(["git", "fetch", "origin", "main"], check=False)
+    if fetch.returncode != 0:
+        return "error", [], (fetch.stdout + fetch.stderr).strip()
+    result = run(["git", "merge", "--no-edit", "origin/main"], check=False)
+    output = (result.stdout + result.stderr).strip()
+    if result.returncode == 0:
+        return "merged", [], output
+    conflicts = unmerged_files()
+    if conflicts:
+        return "conflict", conflicts, output
+    return "error", [], output
+
+
+def prepare_branch() -> None:
+    """Use the existing implementation branch when present, otherwise create it."""
+    remote = run(
+        ["git", "ls-remote", "--exit-code", "--heads", "origin", BRANCH],
+        check=False,
+    )
+    if remote.returncode == 0:
+        log(f"Using existing implementation branch {BRANCH}")
+        run(["git", "fetch", "origin", BRANCH])
+        run(["git", "checkout", "-B", BRANCH, f"origin/{BRANCH}"])
+    elif remote.returncode == 2:
+        log(f"Creating new implementation branch {BRANCH}")
+        run(["git", "switch", "-C", BRANCH])
+    else:
+        raise RuntimeError(
+            f"Could not inspect remote branch {BRANCH}: {(remote.stdout + remote.stderr).strip()}"
+        )
+
+
+def workflow_run_url() -> str:
+    server = os.environ.get("GITHUB_SERVER_URL", "")
+    repo = os.environ.get("GITHUB_REPOSITORY", REPO)
+    run_id = os.environ.get("GITHUB_RUN_ID", "")
+    if server and run_id:
+        return f"{server}/{repo}/actions/runs/{run_id}"
+    return ""
 
 
 def deterministic_checks() -> tuple[bool, str]:
@@ -348,6 +413,7 @@ def main() -> int:
         ]
     )
     run(["gh", "auth", "setup-git"])
+    prepare_branch()
 
     set_state("build")
     pr_number = ""
@@ -358,10 +424,25 @@ def main() -> int:
     try:
         for attempt in range(1, MAX_ATTEMPTS + 1):
             log(f"=== Builder attempt {attempt}/{MAX_ATTEMPTS} ===")
+            merge_status, conflicts, merge_output = merge_latest_main()
+            if merge_output:
+                log(merge_output)
+            if merge_status == "error":
+                raise RuntimeError(f"Could not merge latest origin/main: {merge_output}")
+            merge_conflicts = conflicts if merge_status == "conflict" else []
+            if merge_conflicts:
+                log("Merge conflict with origin/main: " + ", ".join(merge_conflicts))
+
             builder_prompt = TEMP / f"builder-{attempt}.md"
             builder_out = TEMP / f"builder-{attempt}-response.md"
             builder_err = TEMP / f"builder-{attempt}-error.log"
-            build_prompt("builder", attempt, builder_prompt, feedback)
+            build_prompt(
+                "builder",
+                attempt,
+                builder_prompt,
+                feedback,
+                merge_conflicts,
+            )
             code, stdout, stderr = run_agent(
                 "factory-builder", builder_prompt, builder_out, builder_err
             )
@@ -371,22 +452,13 @@ def main() -> int:
             if code != 0:
                 raise RuntimeError(f"Builder agent exited with code {code}")
 
-            scope = run(
-                [
-                    sys.executable,
-                    "scripts/factory/check_scope.py",
-                    "--role",
-                    "builder",
-                    "--change-id",
-                    CHANGE_ID,
-                ],
-                check=False,
-            )
-            log(scope.stdout or "")
-            if scope.returncode != 0:
-                raise RuntimeError("Builder changed files outside the allowed scope")
+            unresolved = unmerged_files()
+            if unresolved:
+                raise RuntimeError(
+                    "Builder left unresolved merge conflicts: " + ", ".join(unresolved)
+                )
 
-            if not git_has_changes():
+            if not git_has_changes() and not merge_in_progress():
                 feedback = TEMP / f"feedback-{attempt}.md"
                 feedback.write_text(
                     "Builder produced no working-tree changes on this attempt. "
@@ -406,6 +478,56 @@ def main() -> int:
                 else f"fix: issue #{ISSUE_NUMBER} verification attempt {attempt}"
             )
             run(["git", "commit", "-m", message])
+
+            merge_status, conflicts, merge_output = merge_latest_main()
+            if merge_output:
+                log(merge_output)
+            if merge_status == "error":
+                raise RuntimeError(f"Could not merge latest origin/main: {merge_output}")
+            if merge_status == "conflict":
+                log(
+                    "Merge conflict with origin/main after Builder changes: "
+                    + ", ".join(conflicts)
+                )
+                run(["git", "merge", "--abort"], check=False)
+                if attempt == MAX_ATTEMPTS:
+                    raise RuntimeError(
+                        "Merge conflict with latest origin/main in: " + ", ".join(conflicts)
+                    )
+                feedback = TEMP / f"feedback-{attempt}.md"
+                feedback.write_text(
+                    "\n".join(
+                        [
+                            "Latest `origin/main` conflicts with this implementation.",
+                            "",
+                            "Conflicted files:",
+                            *[f"- `{path}`" for path in conflicts],
+                            "",
+                            "On the next attempt the wrapper will merge `origin/main` again and leave the conflict for you to resolve while preserving both changes.",
+                        ]
+                    ),
+                    encoding="utf-8",
+                )
+                set_state("build")
+                continue
+
+            scope = run(
+                [
+                    sys.executable,
+                    "scripts/factory/check_scope.py",
+                    "--role",
+                    "builder",
+                    "--change-id",
+                    CHANGE_ID,
+                    "--against",
+                    "origin/main",
+                ],
+                check=False,
+            )
+            log(scope.stdout or "")
+            if scope.returncode != 0:
+                raise RuntimeError("Builder changed files outside the allowed scope")
+
             has_commit = True
             head_sha = run(["git", "rev-parse", "HEAD"]).stdout.strip()
             run(["git", "push", "--force", "origin", f"HEAD:{BRANCH}"])
@@ -460,18 +582,36 @@ def main() -> int:
                 set_status(head_sha, "success", "Factory verification passed", pr_number)
                 summary = "\n".join(
                     [
-                        f"Implementation verification passed for #{ISSUE_NUMBER}.",
+                        f"### Factory Builder / Verifier passed for #{ISSUE_NUMBER}",
                         "",
                         f"- PR: {pr_url}",
                         f"- Commit: `{head_sha}`",
                         f"- OpenSpec change: `{CHANGE_ID}`",
                         "",
-                        "The PR is now ready for human review. It still needs approval and must pass the `factory/gate` check before merge.",
+                        "### Needs human action",
+                        "",
+                        "Human approval is required before merging:",
+                        f"1. Review and approve {pr_url}.",
+                        "2. Confirm the required `factory/gate` check is passing, then merge the PR.",
+                        "3. Merging closes the issue and automatically starts the archive workflow.",
                         "",
                         (builder_out.read_text(encoding="utf-8", errors="replace").strip()[-4000:] or ""),
                     ]
                 )
                 issue_comment(summary)
+                pr_comment(
+                    pr_number,
+                    "\n".join(
+                        [
+                            "### Needs human action",
+                            "",
+                            "Factory verification passed on this commit. Human approval is required before merge:",
+                            "- Review and approve this PR.",
+                            "- Confirm `factory/gate` is passing, then merge.",
+                            "",
+                        ]
+                    ),
+                )
                 set_state("review")
                 log("Build and verification completed successfully.")
                 return 0
@@ -515,13 +655,20 @@ def main() -> int:
                         "Factory verification failed",
                         pr_number,
                     )
+            run_url = workflow_run_url()
             failure_body = "\n".join(
                 [
-                    "### Factory Builder / Verifier failed",
+                    "### Factory Builder / Verifier blocked",
                     "",
-                    f"OpenSpec change `{CHANGE_ID}` did not complete verification: {exc}",
+                    f"OpenSpec change `{CHANGE_ID}` did not complete: {exc}",
                     "",
-                    "The issue is blocked for human intervention. See the workflow run and implementation branch logs for details.",
+                    f"The issue is labeled `factory:blocked` and automation has stopped.{(f' Workflow run: {run_url}') if run_url else ''}",
+                    "",
+                    "### Needs human action",
+                    "",
+                    "1. Review the failure details above" + (f" and PR {pr_url}" if pr_url else "") + ".",
+                    "2. Resolve the blocker. If scope or intended behavior needs to change, comment `/factory clarify` or `/factory ready` on the issue to update the plan.",
+                    "3. Retry the existing implementation branch by commenting `/factory build` on the issue or PR. The factory merges the latest `main`, lets the Builder resolve merge conflicts automatically, and re-runs checks and verification.",
                     "",
                 ]
             )

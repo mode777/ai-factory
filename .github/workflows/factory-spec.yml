@@ -218,6 +218,13 @@ jobs:
             echo "- OpenSpec change: \`${CHANGE_ID}\`"
             echo "- PR: https://github.com/${GITHUB_REPOSITORY}/pull/${pr_number}"
             echo
+            echo "### Needs human action"
+            echo
+            echo "Review and approve the Spec PR, then merge it to start implementation:"
+            echo "- PR: https://github.com/${GITHUB_REPOSITORY}/pull/${pr_number}"
+            echo "- Required check: \`factory/gate\`"
+            echo "- Merging automatically starts the Builder and Verifier workflow."
+            echo
             cat "$RUNNER_TEMP/response.md"
           } > "$RUNNER_TEMP/comment.md"
           python3 scripts/factory/post_comment.py \
@@ -254,6 +261,13 @@ jobs:
               echo
               echo "Workflow run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
             fi
+            echo
+            echo "### Needs human action"
+            echo
+            echo "The issue is labeled \`factory:blocked\` and planning has stopped."
+            echo
+            echo "1. Review the error above and resolve the planning problem."
+            echo "2. Comment \`/factory clarify\` to refine the scope, or \`/factory ready\` to retry planning."
           } > "$RUNNER_TEMP/failure.md"
           python3 scripts/factory/post_comment.py \
             --issue "$ISSUE_NUMBER" \

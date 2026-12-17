@@ -150,6 +150,10 @@ jobs:
               echo
               echo '```'
             fi
+            echo
+            echo "### Needs human action"
+            echo
+            echo "Review the error above, then comment \`/factory review\` on this PR to retry the advisory review."
           } > "$RUNNER_TEMP/failure.md"
           python3 scripts/factory/post_comment.py \
             --pr "$PR_NUMBER" \
