@@ -87,7 +87,8 @@ Planner ──► concise plan comment on the issue
 Builder + Reviewer loop (up to 3 attempts)
    Builder implements plan steps on factory/impl/issue-<n>
    Branch syncs latest main; Builder resolves merge conflicts when possible
-   Acceptance criteria get tests (unit tests where possible)
+   Code/behavior acceptance criteria get tests (unit tests where possible);
+   documentation-only changes do not need tests
    Requirements docs and architecture docs updated when called for by the plan
    Deterministic checks run outside the agent
    PR gets a proof-of-work comment
@@ -115,8 +116,8 @@ Role behavior lives in `.opencode/agents/factory-*.md`; the plan template lives 
 |---|---|---|---|
 | **Clarifier** | `Factory / Issue Events` | Ask only blocking issue questions, record assumptions | Issue comments/labels only (agent is read-only) |
 | **Planner** | `Factory / Issue Events` | Post a concise template plan in an issue comment | None (agent is read-only; wrapper posts the plan comment) |
-| **Builder** | `Factory / Build and Review`, `Factory / Issue Events` | Implement the plan, add tests for every acceptance criterion, update requirements/architecture docs when planned, sync latest `main` and resolve merge conflicts, run project checks, publish proof of work | Application code, tests, `docs/requirements/`, `docs/architecture.md`; factory files are blocked |
-| **Reviewer** | `Factory / Build and Review` | Automatic independent review: verify proof-of-work claims, each acceptance criterion has a test, high-impact changes flagged for humans, findings re-trigger Builder | None (read-only; PR comments posted by wrapper) |
+| **Builder** | `Factory / Build and Review`, `Factory / Issue Events` | Implement the plan, add tests for every code/behavior acceptance criterion, update requirements/architecture docs when planned, sync latest `main` and resolve merge conflicts, run project checks, publish proof of work | Application code, tests, `docs/requirements/`, `docs/architecture.md`; factory files are blocked |
+| **Reviewer** | `Factory / Build and Review` | Automatic independent review: verify proof-of-work claims, each code/behavior acceptance criterion has a test, high-impact changes flagged for humans, findings re-trigger Builder; documentation-only changes need no tests | None (read-only; PR comments posted by wrapper) |
 | **Retrospective** | `Factory / Weekly Retrospective` | Review issues handled in the last 7 days and propose concise AI-factory improvements | None (agent is read-only; wrapper posts a new issue) |
 | **Human maintainer** | GitHub UI / `gh` | Answer questions, approve clarified scope with `/factory ready`, review/approve/merge the implementation PR | Everything — the final and only human PR gate |
 
@@ -160,7 +161,7 @@ The Planner posts this template as an issue comment. Everything except `Implemen
 - [ ] 1. ...
 ```
 
-Every acceptance criterion must have at least one test (unit test where possible).
+Every code or behavior acceptance criterion must have at least one test (unit test where possible). Documentation-only changes do not need tests.
 
 ## Workflows
 
@@ -205,7 +206,7 @@ The factory intentionally works with the built-in `GITHUB_TOKEN`:
   - Planner, Clarifier, and Retrospective are read-only; Reviewer is read-only and may only inspect git read-only commands.
 - The GitHub token is only passed to wrapper steps, not to OpenCode; the child agent environment is allowlisted to runtime basics plus `OPENCODE_API_KEY`. The model key is still present in the agent process, so treat approved issues and plans as trusted-but-reviewed input; keep the repository private if arbitrary public input could ever reach a shell-enabled role.
 - Branch protection and human approval of the implementation PR are the only human PR gate. Agents can open branches/PRs, comment, and label, but cannot push to `main` or approve/merge.
-- The Reviewer runs in a fresh session automatically after Builder checks pass; deterministic checks (`scripts/factory/checks.sh`) run outside the agent as well. Every acceptance criterion must have a real test; requirements/architecture docs must match the plan; Reviewer verifies proof-of-work claims and lists high-impact changes for human attention. Issues found automatically re-trigger Builder.
+- The Reviewer runs in a fresh session automatically after Builder checks pass; deterministic checks (`scripts/factory/checks.sh`) run outside the agent as well. Every code or behavior acceptance criterion must have a real test (documentation-only changes do not need tests); requirements/architecture docs must match the plan; Reviewer verifies proof-of-work claims and lists high-impact changes for human attention. Issues found automatically re-trigger Builder.
 - Merge conflicts are resolved automatically when possible: the build loop merges latest `main` before checks/review and hands conflicts to the Builder; `Factory / Sync Conflicts` retries conflicting open implementation PRs from latest `main`. Human approval and merge remain required.
 - Implementation PRs use `Refs #n`; issues stay open through implementation and close automatically when the Implementation PR merges (`Factory / Finalize`).
 - Builder/Reviewer attempts are capped at 3; failures set `factory:blocked` and post clear next steps for human intervention.

@@ -36,8 +36,10 @@ Rules:
   requirements, architecture docs, and code before editing.
 - Implement every implementation-plan step with the smallest correct change that
   satisfies the plan and follows project conventions.
-- Every acceptance criterion needs at least one added or updated test; use a unit test
-  when possible. Never weaken or remove existing tests.
+- Every code or behavior acceptance criterion needs at least one added or updated test;
+  use a unit test when possible. Documentation-only changes (README, AGENTS, docs) do
+  not need tests; do not add tests solely for documentation edits. Never weaken or
+  remove existing tests.
 - Update living `docs/requirements/` docs when the plan lists requirements to change,
   and update `docs/architecture.md` or named architecture docs when the plan lists
   architectural changes to document.

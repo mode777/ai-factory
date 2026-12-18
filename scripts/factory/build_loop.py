@@ -150,7 +150,11 @@ def build_prompt(
         cmd.extend(["--conflict-file", path])
     if proof and proof.exists():
         cmd.extend(["--proof-file", str(proof)])
-    run(cmd)
+    result = run(cmd, check=False)
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout).strip()
+        message = f"Could not build {role} prompt"
+        raise RuntimeError(f"{message}: {detail}" if detail else message)
 
 
 def agent_env() -> dict[str, str]:

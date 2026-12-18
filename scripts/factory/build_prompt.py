@@ -14,6 +14,7 @@ MAX_COMMENT = 4000
 MAX_FEEDBACK = 12000
 MAX_PLAN = 20000
 PLAN_MARKER = "<!-- factory-plan -->"
+FACTORY_BOT_LOGINS = frozenset({"github-actions", "github-actions[bot]"})
 
 
 def gh_json(*args: str) -> dict:
@@ -77,8 +78,8 @@ def format_plan(issue_number: int) -> str:
     plans: list[str] = []
     for comment in issue.get("comments") or []:
         body = comment.get("body") or ""
-        author = (comment.get("author") or {}).get("login", "")
-        if author == "github-actions[bot]" and PLAN_MARKER in body:
+        author = ((comment.get("author") or {}).get("login") or "").lower()
+        if author in FACTORY_BOT_LOGINS and PLAN_MARKER in body:
             plans.append(body)
     if not plans:
         raise SystemExit(
@@ -182,10 +183,12 @@ Use this template. Omit optional sections that do not apply to this change. The
 - Keep the plan tightly scoped to the issue. Do not invent unrelated improvements.
 - `Requirements to change` is for behavior/requirement updates; name the living docs
   under `docs/requirements/` that should change.
-- `Acceptance criteria` must be observable and testable. Every acceptance criterion must
-  have at least one test; unit tests are preferred when possible.
-- `Test cases` is optional; include planned cases when useful, otherwise the Builder
-  adds tests for each acceptance criterion.
+- `Acceptance criteria` must be observable and verifiable. Every code or behavior
+  acceptance criterion must have at least one test (unit tests preferred when possible).
+  Documentation-only changes do not need tests.
+- `Test cases` is optional; include planned cases when useful. Omit test cases for
+  documentation-only changes unless the plan explicitly needs them; otherwise the
+  Builder adds tests for each code or behavior acceptance criterion.
 - `Architectural changes to document` should name `docs/architecture.md` or another
   architecture document to update, when applicable.
 - `Implementation plan` must contain ordered checkbox steps small enough to verify.
@@ -224,8 +227,10 @@ docs; you do not redesign scope.
 
 - Implement every step in the plan. Keep the change minimal, idiomatic for this project,
   and aligned with `docs/requirements/` and `docs/architecture.md`.
-- Every acceptance criterion must have at least one added or updated test; use a unit
-  test when possible. Do not weaken or remove existing tests.
+- Every code or behavior acceptance criterion must have at least one added or updated
+  test; use a unit test when possible. Documentation-only changes (README, AGENTS, docs)
+  do not need tests; do not add tests solely for documentation edits. Do not weaken or
+  remove existing tests.
 - When the plan has `Requirements to change`, update the named living docs under
   `docs/requirements/` (or create the concise requirement doc when needed) to reflect
   the implemented behavior.
@@ -247,6 +252,7 @@ heading.
 
 ### Acceptance criteria and tests
 - AC1: <criterion> — `path/to/test-file` (<test name>)
+- For documentation-only changes with no tests: `- Documentation-only change; no tests required.`
 
 ### Architecture docs
 - <change documented> — `docs/...`
@@ -298,8 +304,10 @@ GitHub or network commands.
 1. Check every proof claim against the repository:
    - Requirements written: when the plan has requirements, the named
      `docs/requirements/` docs are updated and match the implemented behavior.
-   - Acceptance criteria and tests: every acceptance criterion has at least one added
-     or updated test (unit test where possible) that actually exercises it.
+   - Acceptance criteria and tests: every code or behavior acceptance criterion has at
+     least one added or updated test (unit test where possible) that actually exercises
+     it. Documentation-only changes (README, AGENTS, docs) do not need tests; verify the
+     documentation directly instead.
    - Architecture docs written: when the plan calls for architecture docs, the named
      files are updated.
    - Implementation steps: every plan step is actually implemented; check for missing
@@ -328,12 +336,12 @@ Be brief and concise. Use Markdown with these sections:
 
 End with exactly one of these lines:
 
-- `FACTORY_REVIEW: PASS` only when all proof claims are accurate, every acceptance
-  criterion has a real test, every plan step is implemented, and no blocking issue
-  remains.
-- `FACTORY_REVIEW: FAIL` when any claim is unverified, any acceptance criterion lacks a
-  test, any step is missing, or a concrete bug/regression/scope issue exists. Include
-  the concrete fixes the Builder should make.
+- `FACTORY_REVIEW: PASS` only when all proof claims are accurate, every code or behavior
+  acceptance criterion has a real test (documentation-only changes need no tests),
+  every plan step is implemented, and no blocking issue remains.
+- `FACTORY_REVIEW: FAIL` when any claim is unverified, any code or behavior acceptance
+  criterion lacks a test, any step is missing, or a concrete bug/regression/scope issue
+  exists. Include the concrete fixes the Builder should make.
 """
 
 
