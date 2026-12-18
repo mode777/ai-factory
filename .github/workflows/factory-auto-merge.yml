@@ -1,0 +1,150 @@
+name: Factory / Auto Merge
+
+on:
+  pull_request_review:
+    types: [submitted]
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: Approved factory implementation PR to merge
+        required: true
+        type: string
+
+permissions:
+  contents: write
+  issues: write
+  pull-requests: write
+  statuses: read
+
+concurrency:
+  group: factory-auto-merge-${{ github.event.pull_request.number || inputs.pr_number }}
+  cancel-in-progress: false
+
+jobs:
+  merge:
+    name: Auto-merge approved PR
+    if: >-
+      ${{
+        (
+          github.event_name == 'pull_request_review' &&
+          github.event.review.state == 'approved' &&
+          startsWith(github.event.pull_request.head.ref, 'factory/impl/issue-') &&
+          github.event.pull_request.base.ref == 'main' &&
+          contains(format(',{0},{1},', github.repository_owner, vars.FACTORY_APPROVERS), format(',{0},', github.event.review.user.login))
+        ) ||
+        (
+          github.event_name == 'workflow_dispatch' &&
+          contains(format(',{0},{1},', github.repository_owner, vars.FACTORY_APPROVERS), format(',{0},', github.event.sender.login))
+        )
+      }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out default branch
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - name: Wait for readiness, merge, delete branch, and finalize
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REVIEW_PR: ${{ github.event.pull_request.number }}
+          INPUT_PR: ${{ inputs.pr_number }}
+        run: |
+          set -euo pipefail
+          pr="${REVIEW_PR:-$INPUT_PR}"
+          if ! [[ "$pr" =~ ^[0-9]+$ ]]; then
+            echo "Invalid pull request number: $pr" >&2
+            exit 1
+          fi
+
+          deadline=$((SECONDS + 600))
+          while true; do
+            data=$(gh pr view "$pr" --repo "$GITHUB_REPOSITORY" --json state,isDraft,headRefName,baseRefName,headRefOid,reviewDecision,mergeable,statusCheckRollup)
+            state=$(printf '%s' "$data" | jq -r .state)
+            if [ "$state" = "MERGED" ]; then
+              echo "PR #$pr is already merged."
+              exit 0
+            fi
+            if [ "$state" != "OPEN" ]; then
+              echo "PR #$pr is $state; nothing to merge."
+              exit 0
+            fi
+
+            head_ref=$(printf '%s' "$data" | jq -r .headRefName)
+            base_ref=$(printf '%s' "$data" | jq -r .baseRefName)
+            if [[ "$head_ref" != factory/impl/issue-* ]] || [ "$base_ref" != "main" ]; then
+              echo "PR #$pr is not a factory implementation PR targeting main." >&2
+              exit 1
+            fi
+            issue="${head_ref#factory/impl/issue-}"
+            if ! [[ "$issue" =~ ^[0-9]+$ ]]; then
+              echo "Could not resolve issue number from branch: $head_ref" >&2
+              exit 1
+            fi
+
+            review_decision=$(printf '%s' "$data" | jq -r .reviewDecision)
+            if [ "$review_decision" = "CHANGES_REQUESTED" ]; then
+              echo "PR #$pr has requested changes; not merging."
+              exit 0
+            fi
+            is_draft=$(printf '%s' "$data" | jq -r .isDraft)
+            mergeable=$(printf '%s' "$data" | jq -r .mergeable)
+            checks_ok=$(printf '%s' "$data" | jq -r '
+              def ok($name):
+                ([.statusCheckRollup[]? |
+                  select(
+                    (.__typename == "StatusContext" and .context == $name and .state == "SUCCESS") or
+                    (.__typename == "CheckRun" and .name == $name and .status == "COMPLETED" and .conclusion == "SUCCESS")
+                  )] | length) > 0;
+              ok("factory/gate") and ok("Playwright E2E")
+            ')
+            labels=$(gh issue view "$issue" --repo "$GITHUB_REPOSITORY" --json labels --jq '.labels[].name' 2>/dev/null || true)
+            state_ready="false"
+            if printf '%s\n' "$labels" | grep -qx 'factory:review'; then
+              state_ready="true"
+            fi
+
+            if [ "$review_decision" = "APPROVED" ] && [ "$is_draft" = "false" ] && [ "$mergeable" != "CONFLICTING" ] && [ "$checks_ok" = "true" ] && [ "$state_ready" = "true" ]; then
+              break
+            fi
+            if [ "$SECONDS" -ge "$deadline" ]; then
+              echo "### Auto-merge waiting" > "$RUNNER_TEMP/comment.md"
+              echo "" >> "$RUNNER_TEMP/comment.md"
+              echo "Maintainer approval is recorded, but required checks or factory state are not ready yet. Re-run \`Factory / Auto Merge\` after they pass." >> "$RUNNER_TEMP/comment.md"
+              gh pr comment "$pr" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/comment.md"
+              exit 1
+            fi
+            sleep 15
+          done
+
+          if merge_output=$(gh pr merge "$pr" --repo "$GITHUB_REPOSITORY" --merge --delete-branch 2>&1); then
+            echo "$merge_output"
+            echo "Merged PR #$pr and deleted its branch."
+          else
+            echo "$merge_output"
+            post_state=$(gh pr view "$pr" --repo "$GITHUB_REPOSITORY" --json state --jq .state)
+            if [ "$post_state" != "MERGED" ]; then
+              echo "### Auto-merge failed" > "$RUNNER_TEMP/comment.md"
+              echo "" >> "$RUNNER_TEMP/comment.md"
+              echo "### Needs human action" >> "$RUNNER_TEMP/comment.md"
+              echo "" >> "$RUNNER_TEMP/comment.md"
+              echo "Review the merge error in the workflow run and merge or fix this PR manually." >> "$RUNNER_TEMP/comment.md"
+              gh pr comment "$pr" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/comment.md" || true
+              exit 1
+            fi
+          fi
+
+          pr_url=$(gh pr view "$pr" --repo "$GITHUB_REPOSITORY" --json url --jq .url)
+          {
+            echo "### Factory complete"
+            echo
+            echo "Implementation PR merged: ${pr_url}"
+          } > "$RUNNER_TEMP/finalize.md"
+          gh issue comment "$issue" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/finalize.md"
+          python3 scripts/factory/set_state.py --issue "$issue" --state done
+          issue_state=$(gh issue view "$issue" --repo "$GITHUB_REPOSITORY" --json state --jq .state)
+          if [ "$issue_state" = "OPEN" ]; then
+            gh issue close "$issue" --repo "$GITHUB_REPOSITORY" --reason completed
+          fi

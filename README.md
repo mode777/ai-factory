@@ -99,7 +99,10 @@ Builder + Reviewer loop (up to 3 attempts)
         │
         ▼
 GATE: Implementation PR (the only human PR gate)
-   required: factory/gate (and E2E check) success + human approval + merge
+   required: factory/gate (and E2E check) success + human approval
+        │
+        ▼
+Auto Merge ──► merge approved PR + delete branch
         ▼
 Finalize ──► factory:done + close issue
 ```
@@ -121,7 +124,7 @@ Role behavior lives in `.opencode/agents/factory-*.md`; the plan template lives 
 | **Builder** | `Factory / Build and Review`, `Factory / Issue Events` | Implement the plan, add tests for every code/behavior acceptance criterion, update requirements/architecture docs when planned, sync latest `main` and resolve merge conflicts, run project checks, publish proof of work | Application code, tests, `docs/requirements/`, `docs/architecture.md`; factory files are blocked |
 | **Reviewer** | `Factory / Build and Review` | Automatic independent review: verify proof-of-work claims, each code/behavior acceptance criterion has a test, high-impact changes flagged for humans, findings re-trigger Builder; documentation-only changes need no tests | None (read-only; PR comments posted by wrapper) |
 | **Retrospective** | `Factory / Weekly Retrospective` | Review issues handled in the last 7 days and propose concise AI-factory improvements | None (agent is read-only; wrapper posts a new issue) |
-| **Human maintainer** | GitHub UI / `gh` | Answer questions, approve clarified scope with `/factory ready`, review/approve/merge the implementation PR | Everything — the final and only human PR gate |
+| **Human maintainer** | GitHub UI / `gh` | Answer questions, approve clarified scope with `/factory ready`, review/approve the implementation PR | Everything — the final and only human PR gate |
 
 ## Issue commands and labels
 
@@ -172,6 +175,7 @@ Every code or behavior acceptance criterion must have at least one test (unit te
 | `.github/workflows/factory-issue.yml` | Issue state labels (`factory:intake`, `factory:ready`, manual `factory:*`) and `/factory clarify`, `/factory ready`, `/factory build` comments | Single issue event router: validates/normalizes state and runs Clarifier, Planner (posts plan and dispatches build), or Builder retry; fallback guard rejects illegal manual state changes |
 | `.github/workflows/factory-build.yml` | `workflow_dispatch` (from Planner or manual approved dispatch) | Builder/Reviewer loop (syncs `main`, resolves conflicts, runs checks then E2E automatically, retries on failure) -> Implementation PR with proof-of-work and review comments |
 | `.github/workflows/factory-sync-conflicts.yml` | Push to `main`, manual dispatch | Detect conflicting open implementation PRs and automatically start a Builder retry |
+| `.github/workflows/factory-auto-merge.yml` | Maintainer approval (`pull_request_review` submitted) or manual dispatch | Verify approval, required checks, and `factory:review` state, then merge the factory PR and delete its branch |
 | `.github/workflows/factory-finalize.yml` | Merged `factory/impl/issue-*` PR | Mark issue `factory:done` and close it after the Implementation PR merges |
 | `.github/workflows/factory-pr-check.yml` | Human PR updates (`synchronize`/`ready_for_review`), manual dispatch | Deterministic checks + publish `factory/gate` status on PR updates |
 | `.github/workflows/factory-retrospective.yml` | Weekly schedule (Monday 07:00 UTC), manual dispatch (`dry_run` supported) | Feed issues handled in the last 7 days to OpenCode and open a `factory:retrospective` issue with concise AI-factory improvements; post nothing when no issues were handled |
@@ -207,7 +211,7 @@ The factory intentionally works with the built-in `GITHUB_TOKEN`:
   - Builder may not touch `.github/`, `.opencode/`, `.agents/`, or `scripts/factory/`.
   - Planner, Clarifier, and Retrospective are read-only; Reviewer is read-only and may only inspect git read-only commands.
 - The GitHub token is only passed to wrapper steps, not to OpenCode; the child agent environment is allowlisted to runtime basics plus `OPENCODE_API_KEY`. The model key is still present in the agent process, so treat approved issues and plans as trusted-but-reviewed input; keep the repository private if arbitrary public input could ever reach a shell-enabled role.
-- Branch protection and human approval of the implementation PR are the only human PR gate. Agents can open branches/PRs, comment, and label, but cannot push to `main` or approve/merge.
+- Branch protection and human approval of the implementation PR are the only human PR gate. Agents can open branches/PRs, comment, and label, but cannot push to `main` or approve. Once an owner or `FACTORY_APPROVERS` maintainer approves, `Factory / Auto Merge` verifies `factory:review`, required checks, and approval, then merges the PR and deletes its branch.
 - Deterministic checks (`scripts/factory/checks.sh`) and E2E (`scripts/factory/e2e.sh`, when configured) run outside the agents. E2E runs automatically after checks pass on a conflict-free branch, publishes the configured E2E status only on pass, and failures automatically re-trigger Builder before human review.
 - The Reviewer runs in a fresh session automatically after Builder checks and E2E pass. Every code or behavior acceptance criterion must have a real test (documentation-only changes do not need tests); requirements/architecture docs must match the plan; Reviewer verifies proof-of-work claims and lists high-impact changes for human attention. Issues found automatically re-trigger Builder.
 - Merge conflicts are resolved automatically when possible: the build loop merges latest `main` before checks/review and hands conflicts to the Builder; `Factory / Sync Conflicts` retries conflicting open implementation PRs from latest `main`. Human approval and merge remain required.

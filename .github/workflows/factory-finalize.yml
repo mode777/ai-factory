@@ -14,9 +14,12 @@ jobs:
     name: Mark issue done
     if: >-
       ${{
-        contains(format(',{0},{1},', github.repository_owner, vars.FACTORY_APPROVERS), format(',{0},', github.event.sender.login)) &&
         github.event.pull_request.merged == true &&
-        startsWith(github.event.pull_request.head.ref, 'factory/impl/issue-')
+        startsWith(github.event.pull_request.head.ref, 'factory/impl/issue-') &&
+        (
+          contains(format(',{0},{1},', github.repository_owner, vars.FACTORY_APPROVERS), format(',{0},', github.event.sender.login)) ||
+          github.event.sender.login == 'github-actions[bot]'
+        )
       }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -38,6 +41,11 @@ jobs:
           if ! [[ "$issue" =~ ^[0-9]+$ ]]; then
             echo "Invalid implementation branch name: $HEAD_REF" >&2
             exit 1
+          fi
+          labels=$(gh issue view "$issue" --repo "$GITHUB_REPOSITORY" --json labels --jq '.labels[].name')
+          if printf '%s\n' "$labels" | grep -qx 'factory:done'; then
+            echo "Issue #$issue is already factory:done; skipping finalize."
+            exit 0
           fi
           {
             echo "### Factory complete"
