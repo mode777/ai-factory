@@ -175,7 +175,7 @@ Every code or behavior acceptance criterion must have at least one test (unit te
 | `.github/workflows/factory-issue.yml` | Issue state labels (`factory:intake`, `factory:ready`, manual `factory:*`) and `/factory clarify`, `/factory ready`, `/factory build` comments | Single issue event router: validates/normalizes state and runs Clarifier, Planner (posts plan and dispatches build), or Builder retry; fallback guard rejects illegal manual state changes |
 | `.github/workflows/factory-build.yml` | `workflow_dispatch` (from Planner or manual approved dispatch) | Builder/Reviewer loop (syncs `main`, resolves conflicts, runs checks then E2E automatically, retries on failure) -> Implementation PR with proof-of-work and review comments |
 | `.github/workflows/factory-sync-conflicts.yml` | Push to `main`, manual dispatch | Detect conflicting open implementation PRs and automatically start a Builder retry |
-| `.github/workflows/factory-auto-merge.yml` | Maintainer approval (`pull_request_review` submitted) or manual dispatch | Verify approval, required checks, and `factory:review` state, then merge the factory PR, delete its branch, finalize the issue, and dispatch `deploy.yml` (when present) plus `Factory / Sync Conflicts` because `GITHUB_TOKEN` merge events do not trigger push workflows |
+| `.github/workflows/factory-auto-merge.yml` | Maintainer approval (`pull_request_review` submitted) or manual dispatch | Verify approval, required checks, and `factory:review` state, then merge the factory PR, delete its branch, finalize the issue, run project-specific `scripts/factory/post_merge.sh` (for project deploy/after-merge hooks), and dispatch `Factory / Sync Conflicts` because `GITHUB_TOKEN` merge events do not trigger push workflows |
 | `.github/workflows/factory-finalize.yml` | Merged `factory/impl/issue-*` PR | Mark issue `factory:done` and close it after the Implementation PR merges |
 | `.github/workflows/factory-pr-check.yml` | Human PR updates (`synchronize`/`ready_for_review`), manual dispatch | Deterministic checks + publish `factory/gate` status on PR updates |
 | `.github/workflows/factory-retrospective.yml` | Weekly schedule (Monday 07:00 UTC), manual dispatch (`dry_run` supported) | Feed issues handled in the last 7 days to OpenCode and open a `factory:retrospective` issue with concise AI-factory improvements; post nothing when no issues were handled |
@@ -230,6 +230,7 @@ scripts/factory/
   check_scope.py           # builder changed-file allowlist
   checks.sh                # project-specific deterministic checks
   e2e.sh                   # project-specific E2E checks (run after checks.sh passes)
+  post_merge.sh            # project-specific hook after auto-merge (e.g. dispatch deploy)
   plan_template.md         # plan comment template
   validate_plan.py         # validates planner output before posting
   state_machine.py         # state list and legal transition table
