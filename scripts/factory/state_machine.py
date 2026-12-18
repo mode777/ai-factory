@@ -17,7 +17,7 @@ STATES = (
 )
 
 STATE_LABELS = {f"factory:{state}": state for state in STATES}
-NON_STATE_LABELS = frozenset({"factory:retrospective"})
+NON_STATE_LABELS = frozenset({"factory:retrospective", "factory:epic"})
 
 # Legal forwards and recovery transitions. Repeating an active state is allowed
 # so idempotent automation can reassert it; done is terminal.

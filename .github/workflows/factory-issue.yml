@@ -17,6 +17,7 @@ jobs:
         github.event.action == 'labeled' &&
         startsWith(github.event.label.name, 'factory:') &&
         github.event.label.name != 'factory:retrospective' &&
+        github.event.label.name != 'factory:epic' &&
         github.event.label.name != 'factory:intake' &&
         github.event.label.name != 'factory:ready'
       }}
@@ -89,6 +90,10 @@ jobs:
           fi
           labels=$(gh issue view "$ISSUE_NUMBER" --repo "$GITHUB_REPOSITORY" --json labels --jq '.labels[].name')
           printf '%s\n' "$labels"
+          if printf '%s\n' "$labels" | grep -qx 'factory:epic'; then
+            echo "Epic issue: skipping Clarifier; use /factory roadmap instead."
+            exit 0
+          fi
           state_labels=$(printf '%s\n' "$labels" | grep -Ex 'factory:(intake|needs-info|ready|plan|build|review|blocked|done)' || true)
           state_count=$(printf '%s\n' "$state_labels" | grep -c . || true)
           if [ "$EVENT_NAME" = "issues" ]; then
@@ -241,6 +246,10 @@ jobs:
           fi
           labels=$(gh issue view "$ISSUE_NUMBER" --repo "$GITHUB_REPOSITORY" --json labels --jq '.labels[].name')
           printf '%s\n' "$labels"
+          if printf '%s\n' "$labels" | grep -qx 'factory:epic'; then
+            echo "Epic issue: skipping Planner; use /factory roadmap instead."
+            exit 0
+          fi
           state_labels=$(printf '%s\n' "$labels" | grep -Ex 'factory:(intake|needs-info|ready|plan|build|review|blocked|done)' || true)
           state_count=$(printf '%s\n' "$state_labels" | grep -c . || true)
           if [ "$EVENT_NAME" = "issues" ]; then
@@ -410,6 +419,10 @@ jobs:
             exit 1
           fi
           labels=$(gh issue view "$issue" --repo "$GITHUB_REPOSITORY" --json labels --jq '.labels[].name')
+          if printf '%s\n' "$labels" | grep -qx 'factory:epic'; then
+            echo "Epic issue: /factory build does not apply; start child issues with factory:intake."
+            exit 0
+          fi
           state_labels=$(printf '%s\n' "$labels" | grep -Ex 'factory:(intake|needs-info|ready|plan|build|review|blocked|done)' || true)
           state_count=$(printf '%s\n' "$state_labels" | grep -c . || true)
           if [ "$state_count" -ne 1 ] || ! printf '%s\n' "$state_labels" | grep -Eqx 'factory:(blocked|review|plan)'; then
