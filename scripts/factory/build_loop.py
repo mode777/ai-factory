@@ -319,6 +319,50 @@ def workflow_run_url() -> str:
     return ""
 
 
+def cleanup_parked_runs() -> None:
+    """Remove bot-triggered PR workflow runs parked for approval.
+
+    GitHub parks pull_request workflow runs triggered by GITHUB_TOKEN in
+    action_required before job conditions are evaluated. The build loop publishes
+    the required check statuses directly, so those runs are redundant.
+    """
+    result = gh(
+        "run",
+        "list",
+        "--repo",
+        REPO,
+        "--branch",
+        BRANCH,
+        "--event",
+        "pull_request",
+        "--limit",
+        "50",
+        "--json",
+        "databaseId,conclusion,workflowName",
+        check=False,
+    )
+    if result.returncode != 0:
+        return
+    try:
+        runs = json.loads(result.stdout or "[]")
+    except ValueError:
+        return
+    for workflow_run in runs:
+        if workflow_run.get("conclusion") != "action_required":
+            continue
+        run_id = workflow_run.get("databaseId")
+        if not run_id:
+            continue
+        log(f"Removing parked workflow run {run_id} ({workflow_run.get('workflowName', 'unknown')})")
+        gh(
+            "api",
+            "-X",
+            "DELETE",
+            f"repos/{REPO}/actions/runs/{run_id}",
+            check=False,
+        )
+
+
 def deterministic_checks() -> tuple[bool, str]:
     result = run(["bash", "scripts/factory/checks.sh"], check=False)
     lines = ["$ bash scripts/factory/checks.sh"]

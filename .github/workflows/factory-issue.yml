@@ -375,6 +375,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     permissions:
+      actions: write
       contents: write
       issues: write
       pull-requests: write

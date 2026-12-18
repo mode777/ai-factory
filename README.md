@@ -195,7 +195,7 @@ It also enables Actions pull request creation (workflows keep explicit minimal p
 The factory intentionally works with the built-in `GITHUB_TOKEN`:
 
 - Bot-created branches and PRs do not trigger new `pull_request` workflows when `GITHUB_TOKEN` performs the action.
-- Therefore the Build/Review workflow validates first (deterministic checks, E2E when configured, and automated review) and then publishes the `factory/gate` and E2E commit statuses on the branch head. E2E failures automatically re-trigger Builder before human review.
+- Therefore the Build/Review workflow validates first (deterministic checks, E2E when configured, and automated review) and then publishes the `factory/gate` and E2E commit statuses on the branch head. E2E failures automatically re-trigger Builder before human review. The build loop also removes redundant bot-triggered `pull_request` workflow runs that GitHub parks as `action_required`.
 - `factory-pr-check.yml` runs when a human updates a PR (`synchronize` / `ready_for_review`) or on manual `workflow_dispatch`, and republishes `factory/gate` for the new commit. Bot-created PR `opened` events are deliberately not used because GitHub parks those workflow runs for approval (`action_required`). For `factory/impl/*` PRs the check requires the issue to be at `factory:review` and reruns project checks and scope validation; it does not rerun the AI Reviewer after a human push.
 - If you later create a GitHub App, its installation token will trigger normal `pull_request` workflows and you can drop the manual status publication if desired.
 
