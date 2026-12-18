@@ -1,11 +1,12 @@
 # ai-factory
 
-A reusable **lightweight GitHub-native AI software factory** built from GitHub primitives and OpenSpec. Use this repository as a template for new projects, or copy its files into an existing repository.
+A reusable **lightweight GitHub-native AI software factory** built from GitHub primitives. Use this repository as a template for new projects, or copy its files into an existing repository.
 
 - **Intake and Q&A:** simple editable GitHub issue templates and issue comments
-- **Intent:** [OpenSpec](https://openspec.dev) changes (`openspec/changes/<change-id>/`)
-- **Gates:** Pull requests, required checks, branch protection, human approvals
+- **Plan:** a concise template plan posted to the issue comments by the Planner
+- **Gates:** Pull requests, required deterministic checks, human approval
 - **Roles:** GitHub Actions workflows driving custom OpenCode agents with OpenCode Go
+- **Docs:** living requirements stay in `docs/requirements/`; architecture docs stay in `docs/architecture.md`; plans live only in GitHub issue comments
 
 For a full worked example (the factory applied to a small todo app), see [mode777/ai-sandbox](https://github.com/mode777/ai-sandbox).
 
@@ -30,7 +31,7 @@ For a full worked example (the factory applied to a small todo app), see [mode77
    gh variable set FACTORY_APPROVERS --repo OWNER/REPO --body "alice,bob"
    ```
 
-4. Configure project checks in `scripts/factory/checks.sh` (see below) and project context in `openspec/config.yaml`.
+4. Configure project checks in `scripts/factory/checks.sh` (see below), project context in `docs/project-context.md`, and living requirements/architecture docs in `docs/requirements/` and `docs/architecture.md`.
 5. Open an issue with the **Factory feature request** or **Factory bug report** form. Opening an issue triggers nothing. A maintainer reviews the issue and applies the `factory:intake` label; only then does the Clarifier run.
 
 ### Adding the factory to an existing repository
@@ -41,26 +42,26 @@ The factory is namespaced so it can coexist with an existing project: copy these
 .github/ISSUE_TEMPLATE/      # feature.md, bug.md, question.md, config.yml
 .github/workflows/factory-*.yml
 .opencode/agents/factory-*.md
-.agents/skills/
-openspec/                    # skeleton: config.yaml, specs/, changes/archive/
 scripts/factory/
+docs/
+  project-context.md
+  requirements/
+  architecture.md
 ```
 
-Then replace the project-specific placeholders in `openspec/config.yaml` and `scripts/factory/checks.sh`. Review the workflows for assumptions your repo does not meet (base branch `main`, Node.js 24 for the OpenCode/OpenSpec CLIs, `OPENCODE_API_KEY` secret).
+Then replace the project-specific placeholders in `docs/project-context.md`, `docs/requirements/`, `docs/architecture.md`, and `scripts/factory/checks.sh`. Review the workflows for assumptions your repo does not meet (base branch `main`, Node.js 24 for the OpenCode CLI, `OPENCODE_API_KEY` secret). No external spec CLI is required.
 
 ## Configure project checks
 
 `scripts/factory/checks.sh` is the single source of truth for deterministic checks (tests, lint, typecheck). It is run by:
 
 - the PR gate (`factory-pr-check.yml`),
-- the Builder/Verifier loop (`scripts/factory/build_loop.py`), and
-- the Builder and Verifier agents (via their prompts).
+- the Builder/Reviewer loop (`scripts/factory/build_loop.py`), and
+- the Builder and Reviewer agents (via their prompts).
 
 Keep it fast, non-interactive, and safe to rerun. Agents are blocked from editing it, so a human must approve changes to the checks. By default it runs `npm test` and `npm run lint` when those scripts exist in `package.json`; add your project's commands for other languages instead.
 
 The PR check and build workflows install npm dependencies automatically when `package-lock.json` or `package.json` exists at the repository root. Adjust the "Install project dependencies" steps for other package managers.
-
-`openspec/config.yaml` holds project context and OpenSpec rules used when planning and implementing changes. Main specs live under `openspec/specs/`.
 
 ## How the factory flows
 
@@ -75,57 +76,49 @@ Clarifier ── questions ──► issue comment + factory:needs-info
         │                    human replies, then /factory clarify or /factory ready
         │ clear
         ▼
-Planner ──► OpenSpec change on factory/spec/issue-<n> branch
-        │   opens Spec PR (Refs #n) ──► factory:spec-review
-        ▼
-GATE 1: Spec PR
-   required: factory/gate success + human approval + merge
-        ▼
-Builder + Verifier loop (up to 3 attempts)
-   Builder implements tasks on factory/impl/issue-<n>
-   Branch syncs latest main; Builder resolves merge conflicts when possible
-   Deterministic checks + independent Verifier run in fresh sessions
-   opens Implementation PR (Refs #n) once changes exist
+Human approves clarified scope with /factory ready or factory:ready
         │
-        ├─ verification fails ──► Builder fixes from feedback, verifier reruns
-        └─ verification passes ──► issue factory:review + factory/gate success
         ▼
-GATE 2: Implementation PR
+Planner ──► concise plan comment on the issue
+        │   (template: optional requirements, acceptance criteria, test cases,
+        │    architectural docs; required implementation plan)
+        │   implementation starts automatically after the plan is posted
+        ▼
+Builder + Reviewer loop (up to 3 attempts)
+   Builder implements plan steps on factory/impl/issue-<n>
+   Branch syncs latest main; Builder resolves merge conflicts when possible
+   Acceptance criteria get tests (unit tests where possible)
+   Requirements docs and architecture docs updated when called for by the plan
+   Deterministic checks run outside the agent
+   PR gets a proof-of-work comment
+   Reviewer checks proof claims + flags high-impact changes
+   issues found ──► automatically re-trigger Builder
+        │
+        ▼
+GATE: Implementation PR (the only human PR gate)
    required: factory/gate success + human approval + merge
-   merge starts archive; issue stays open
         ▼
-Archivist ──► openspec archive <change-id> -y on factory/archive/issue-<n>
-        │   opens Archive PR (Refs #n) ──► factory:archive
-        ▼
-GATE 3: Archive PR
-   required: factory/gate success + human approval + merge
-        ▼
-Finalize ──► comment + factory:done + close issue
+Finalize ──► factory:done + close issue
 ```
 
-Issue closing happens only after archive succeeds: PRs use `Refs #n` instead of `Closes #n` so implementation merges do not close issues early, blocked issues remain open with recovery guidance, and `Factory / Finalize` closes the issue after the Archive PR merges.
+Plans live only in GitHub issue comments; requirements and architecture docs stay in the repository. Human approval and merge of the implementation PR is the only human PR gate. Every blocked issue/PR comment includes a **Needs human action** section with the cause, relevant links, and exact recovery commands. All AI comments are brief and concise.
 
-Every blocked issue/PR comment includes a **Needs human action** section with the cause, relevant links, and exact recovery commands. When a Spec, Implementation, or Archive PR is ready, the factory posts an explicit approval-and-merge checklist naming the `factory/gate` requirement. Blocked implementation issues can be retried with `/factory build`; blocked archive issues can be retried with `/factory archive`, which attempts an automatic repair of the active OpenSpec change before rerunning deterministic validation and archiving.
+Implementation branches merge the latest `main` before checks and review. Merge conflicts are left for the Builder to resolve while preserving both changes, then checks and review run again. If `main` advances while an implementation PR is open, `Factory / Sync Conflicts` detects conflicted implementation PRs and automatically starts a Builder retry. If automatic resolution fails after 3 attempts, the issue is labeled `factory:blocked` with clear next steps; commenting `/factory build` on the issue or PR retries the existing branch.
 
-`Factory / Weekly Retrospective` runs every Monday at 07:00 UTC (and on manual dispatch, optionally with `dry_run=true`). It collects issues updated in the last 7 days, feeds a bounded digest to the read-only Retrospective agent, and opens one `factory:retrospective` issue with concrete AI-factory improvement suggestions. When no issues were handled in the window, it exits without posting anything.
-
-Implementation branches merge the latest `main` before verification. Merge conflicts are left for the Builder to resolve while preserving both changes, then checks and verification rerun. If `main` advances while an implementation PR is open, `Factory / Sync Conflicts` detects conflicted implementation PRs and automatically starts a Builder retry; conflicting archive PRs are rebuilt from latest `main` through `Factory / Archive`. If automatic resolution fails after 3 attempts, the issue is labeled `factory:blocked` with clear next steps; commenting `/factory build` on the issue or PR retries the existing branch. Spec branches are rebased onto latest `main` before pushing.
+`Factory / Weekly Retrospective` runs every Monday at 07:00 UTC (and on manual dispatch, optionally with `dry_run=true`). It collects issues updated in the last 7 days, feeds a bounded digest to the read-only Retrospective agent, and opens one `factory:retrospective` issue with concise AI-factory improvement suggestions. When no issues were handled in the window, it exits without posting anything.
 
 ## Roles
 
-Role behavior lives in `.opencode/agents/factory-*.md`; OpenSpec skills live in `.agents/skills/` and are committed to the repo.
+Role behavior lives in `.opencode/agents/factory-*.md`; the plan template lives in `scripts/factory/plan_template.md`.
 
 | Role | Workflow | Responsibility | Can write |
 |---|---|---|---|
 | **Clarifier** | `Factory / Issue Events` | Ask only blocking issue questions, record assumptions | Issue comments/labels only (agent is read-only) |
-| **Planner** | `Factory / Issue Events` | Create the OpenSpec proposal, delta specs, design, and tasks | Only `openspec/changes/<change-id>/` (validated by wrapper) |
-| **Builder** | `Factory / Issue Events`, `Factory / Build and Verify` | Implement OpenSpec tasks, sync latest `main` and resolve merge conflicts, check off tasks, run project checks | Application/tests and task checkboxes; factory files are blocked |
-| **Verifier** | `Factory / Build and Verify` | Fresh independent session: run checks/OpenSpec validation and check every scenario | None (wrapper resets any test artifacts) |
-| **Reviewer** | `Factory / Issue Events` | Advisory review of a PR, triggered by `/factory review` on the PR | PR comment only |
-| **Archivist** | `Factory / Archive` | Workflow runs `openspec archive` deterministically; agent verifies/summarizes | None (agent is read-only; wrapper moves specs/archive via CLI) |
-| **Repair** | `Factory / Archive` | When archive validation fails, repair the active OpenSpec change artifacts so deterministic archive can succeed | Only `openspec/changes/<change-id>/` (validated by wrapper) |
-| **Retrospective** | `Factory / Weekly Retrospective` | Review issues handled in the last 7 days and propose concrete AI-factory improvements | None (agent is read-only; wrapper posts a new issue) |
-| **Human maintainer** | GitHub UI / `gh` | Answer questions, approve intent, review code, approve/merge PRs | Everything — the final gate |
+| **Planner** | `Factory / Issue Events` | Post a concise template plan in an issue comment | None (agent is read-only; wrapper posts the plan comment) |
+| **Builder** | `Factory / Build and Review`, `Factory / Issue Events` | Implement the plan, add tests for every acceptance criterion, update requirements/architecture docs when planned, sync latest `main` and resolve merge conflicts, run project checks, publish proof of work | Application code, tests, `docs/requirements/`, `docs/architecture.md`; factory files are blocked |
+| **Reviewer** | `Factory / Build and Review` | Automatic independent review: verify proof-of-work claims, each acceptance criterion has a test, high-impact changes flagged for humans, findings re-trigger Builder | None (read-only; PR comments posted by wrapper) |
+| **Retrospective** | `Factory / Weekly Retrospective` | Review issues handled in the last 7 days and propose concise AI-factory improvements | None (agent is read-only; wrapper posts a new issue) |
+| **Human maintainer** | GitHub UI / `gh` | Answer questions, approve clarified scope with `/factory ready`, review/approve/merge the implementation PR | Everything — the final and only human PR gate |
 
 ## Issue commands and labels
 
@@ -133,34 +126,54 @@ Role behavior lives in `.opencode/agents/factory-*.md`; OpenSpec skills live in 
 |---|---|
 | Issue template submitted | Nothing runs and no factory label is applied; maintainer review required |
 | Maintainer applies `factory:intake` | Approved actor check passes; Clarifier runs |
-| `/factory clarify` (approved actor) | Re-run Clarifier while in `intake`, `needs-info`, or `blocked` |
-| `/factory ready` or `factory:ready` label (approved actor) | Start Planner and open the Spec PR |
-| `/factory build` on an issue or implementation PR (approved actor) | Retry the existing implementation branch when the issue is `factory:blocked` or `factory:review`; syncs `main`, resolves conflicts, and reruns checks/Verifier |
-| `/factory archive` on an issue (approved actor) | Retry archiving when the issue is `factory:blocked` or `factory:archive`; attempts automatic repair of the active OpenSpec change before rerunning validation/archive |
-| `/factory review` on a PR (approved actor) | Run the advisory Reviewer |
+| `/factory clarify` (approved actor) | Re-run Clarifier while in `intake`, `needs-info`, `ready`, or `blocked` |
+| `/factory ready` or `factory:ready` label (approved actor) | Start Planner; plan is posted as an issue comment and implementation starts automatically |
+| `/factory build` on an issue or implementation PR (approved actor) | Retry the existing implementation branch when the issue is `factory:blocked`, `factory:review`, or `factory:plan`; syncs `main`, resolves conflicts, and reruns checks and review |
 | Issue label `factory:blocked` | Automation stops and posts a **Needs human action** comment; use `/factory clarify` or `/factory ready` for planning blockers, or `/factory build` for implementation blockers |
 
 Triggering roles also require the event sender to be the repository owner or listed in the optional `FACTORY_APPROVERS` repository Actions variable (comma-separated logins, no spaces). GitHub permits users with triage or higher to apply labels; the workflow actor check narrows triggering to the allowlist.
 
-Exclusive issue state labels: `factory:intake`, `factory:needs-info`, `factory:ready`, `factory:spec`, `factory:spec-review`, `factory:spec-change`, `factory:build`, `factory:verify`, `factory:review`, `factory:archive`, `factory:blocked`, `factory:done`.
+Exclusive issue state labels: `factory:intake`, `factory:needs-info`, `factory:ready`, `factory:plan`, `factory:build`, `factory:review`, `factory:blocked`, `factory:done`.
 
 States and legal transitions are defined once in `scripts/factory/state_machine.py`. `set_state.py` validates automation transitions and keeps one state label; `Factory / Issue Events` validates Clarifier/Planner label transitions inside their jobs and keeps a fallback guard job for other manual state labels, removing illegal or duplicate state labels and commenting with the allowed next states.
 
 The weekly retrospective labels its generated issue `factory:retrospective` and excludes those issues from future digests to avoid feedback loops. `factory:retrospective` is a non-state label and is preserved by state changes.
 
+## Plan template
+
+The Planner posts this template as an issue comment. Everything except `Implementation plan` is optional and omitted when not relevant to the change.
+
+```markdown
+## Requirements to change
+- ...
+
+## Acceptance criteria
+- AC1: ...
+
+## Test cases
+- ...
+
+## Architectural changes to document
+- ...
+
+## Implementation plan
+- [ ] 1. ...
+```
+
+Every acceptance criterion must have at least one test (unit test where possible).
+
 ## Workflows
 
 | Workflow | Trigger | Purpose |
 |---|---|---|
-| `.github/workflows/factory-issue.yml` | Issue state labels (`factory:intake`, `factory:ready`, manual `factory:*`) and `/factory clarify`, `/factory ready`, `/factory build`, `/factory review`, `/factory archive` comments | Single issue event router: validates/normalizes state and runs Clarifier, Planner, Builder command, Reviewer, or Archive retry; fallback guard rejects illegal manual state changes |
-| `.github/workflows/factory-build.yml` | Merged `factory/spec/issue-*` PR or manual dispatch | Builder/Verifier loop (syncs `main`, resolves conflicts) -> Implementation PR |
-| `.github/workflows/factory-sync-conflicts.yml` | Push to `main`, manual dispatch | Detect conflicting open implementation and archive PRs and automatically start a Builder or Archive retry |
-| `.github/workflows/factory-archive.yml` | Merged `factory/impl/issue-*` PR (or manual dispatch) | Archivist -> Archive PR; auto-repairs change artifacts if archive validation fails |
-| `.github/workflows/factory-finalize.yml` | Merged `factory/archive/issue-*` PR | Mark issue `factory:done` and close it after the Archive PR merges |
-| `.github/workflows/factory-pr-check.yml` | Human PR updates (`synchronize`/`ready_for_review`), manual dispatch | Deterministic checks + publish `factory/gate` status on human pushes |
-| `.github/workflows/factory-retrospective.yml` | Weekly schedule (Monday 07:00 UTC), manual dispatch (`dry_run` supported) | Feed issues handled in the last 7 days to OpenCode and open a `factory:retrospective` issue with AI-factory improvements; post nothing when no issues were handled |
+| `.github/workflows/factory-issue.yml` | Issue state labels (`factory:intake`, `factory:ready`, manual `factory:*`) and `/factory clarify`, `/factory ready`, `/factory build` comments | Single issue event router: validates/normalizes state and runs Clarifier, Planner (posts plan and dispatches build), or Builder retry; fallback guard rejects illegal manual state changes |
+| `.github/workflows/factory-build.yml` | `workflow_dispatch` (from Planner or manual approved dispatch) | Builder/Reviewer loop (syncs `main`, resolves conflicts) -> Implementation PR with proof-of-work and review comments |
+| `.github/workflows/factory-sync-conflicts.yml` | Push to `main`, manual dispatch | Detect conflicting open implementation PRs and automatically start a Builder retry |
+| `.github/workflows/factory-finalize.yml` | Merged `factory/impl/issue-*` PR | Mark issue `factory:done` and close it after the Implementation PR merges |
+| `.github/workflows/factory-pr-check.yml` | Human PR updates (`synchronize`/`ready_for_review`), manual dispatch | Deterministic checks + publish `factory/gate` status on PR updates |
+| `.github/workflows/factory-retrospective.yml` | Weekly schedule (Monday 07:00 UTC), manual dispatch (`dry_run` supported) | Feed issues handled in the last 7 days to OpenCode and open a `factory:retrospective` issue with concise AI-factory improvements; post nothing when no issues were handled |
 
-All CLIs are pinned: `@opencode/cli@2.5.1`, `@fission-ai/openspec@2.4.1`, and `@opencode/cli` runs the model `opencode-go/deepseek-v4.1-flash` (DeepSeek V4.1 Flash 1214). The `OPENCODE_API_KEY` repository secret is required.
+All CLIs are pinned: `@opencode/cli@2.5.1` runs the model `opencode-go/deepseek-v4.1-flash` (DeepSeek V4.1 Flash 1214). The `OPENCODE_API_KEY` repository secret is required.
 
 ## Repository setup details
 
@@ -179,24 +192,23 @@ It also enables Actions pull request creation (workflows keep explicit minimal p
 The factory intentionally works with the built-in `GITHUB_TOKEN`:
 
 - Bot-created branches and PRs do not trigger new `pull_request` workflows when `GITHUB_TOKEN` performs the action.
-- Therefore the Spec, Build/Verify, and Archive workflows validate first and then publish the `factory/gate` commit status on the branch head.
-- `factory-pr-check.yml` runs when a human updates a PR (`synchronize` / `ready_for_review`) or on manual `workflow_dispatch`, and republishes `factory/gate` for the new commit. Bot-created PR `opened` events are deliberately not used because GitHub parks those workflow runs for approval (`action_required`). For `factory/impl/*` PRs the check requires the issue to be at `factory:review` and reruns project checks and OpenSpec validation; it does not rerun the AI Verifier after a human push.
+- Therefore the Build/Review workflow validates first and then publishes the `factory/gate` commit status on the branch head.
+- `factory-pr-check.yml` runs when a human updates a PR (`synchronize` / `ready_for_review`) or on manual `workflow_dispatch`, and republishes `factory/gate` for the new commit. Bot-created PR `opened` events are deliberately not used because GitHub parks those workflow runs for approval (`action_required`). For `factory/impl/*` PRs the check requires the issue to be at `factory:review` and reruns project checks and scope validation; it does not rerun the AI Reviewer after a human push.
 - If you later create a GitHub App, its installation token will trigger normal `pull_request` workflows and you can drop the manual status publication if desired.
 
 ## Safety and scope guardrails
 
 - **Untrusted input is gated at intake:** issue templates do not auto-label or trigger workflows. A maintainer must review the issue and apply `factory:intake`; all role workflows also require the event sender to be the repository owner or in `FACTORY_APPROVERS`. `/factory ...` commands additionally require `OWNER`/`MEMBER`/`COLLABORATOR`.
-- **Only the approved spec drives implementation:** Clarifier and Planner read issue text, but Planner can only write an OpenSpec change inside the Spec PR that a human must review and merge. Builder does not receive the raw issue thread; it implements only the human-approved OpenSpec artifacts. Verifier and Archivist also work from change artifacts, not issue comments.
+- **Human approves clarified scope before planning:** `/factory ready` or `factory:ready` is required. Planner posts the plan comment only; the Builder reads only the bot-authored plan comment (identified by a marker), not raw issue comments. Plans live only in GitHub; living requirements and architecture docs stay in `docs/requirements/` and `docs/architecture.md`.
 - Every agent write is checked by `scripts/factory/check_scope.py` before commit:
-  - Planner may only write inside `openspec/changes/<change-id>/`.
-  - Builder may not touch `.github/`, `.opencode/`, `.agents/`, `scripts/factory/`, `openspec/specs/`, `openspec/config.yaml`, or other changes.
-  - Archivist may only touch `openspec/specs/` and archived/current change paths.
-- The GitHub token is only passed to wrapper steps, not to OpenCode; the child agent environment is allowlisted to runtime basics plus `OPENCODE_API_KEY`. The model key is still present in the agent process, so treat approved issues and merged specs as trusted-but-reviewed input; keep the repository private if arbitrary public input could ever reach a shell-enabled role.
-- Branch protection and human approvals are the merge gate. Agents can open branches/PRs, comment, and label, but cannot push to `main` or approve/merge.
-- The Verifier is a fresh session and deterministic checks (`scripts/factory/checks.sh`, `openspec validate --strict`, and task-completion checks) are run outside the agent as well.
-- Merge conflicts are resolved automatically when possible: the build loop merges latest `main` before verification and hands conflicts to the Builder; `Factory / Sync Conflicts` retries conflicting open implementation PRs and rebuilds conflicting Archive PRs from latest `main`. Human approval and merge remain required at every gate.
-- Implementation PRs use `Refs #n` so issues are not closed prematurely; blocked issues remain open with recovery guidance, and `Factory / Finalize` closes the issue after the Archive PR merges.
-- Builder/Verifier attempts are capped at 3; failures set `factory:blocked` and post clear next steps for human intervention.
+  - Builder may not touch `.github/`, `.opencode/`, `.agents/`, or `scripts/factory/`.
+  - Planner, Clarifier, and Retrospective are read-only; Reviewer is read-only and may only inspect git read-only commands.
+- The GitHub token is only passed to wrapper steps, not to OpenCode; the child agent environment is allowlisted to runtime basics plus `OPENCODE_API_KEY`. The model key is still present in the agent process, so treat approved issues and plans as trusted-but-reviewed input; keep the repository private if arbitrary public input could ever reach a shell-enabled role.
+- Branch protection and human approval of the implementation PR are the only human PR gate. Agents can open branches/PRs, comment, and label, but cannot push to `main` or approve/merge.
+- The Reviewer runs in a fresh session automatically after Builder checks pass; deterministic checks (`scripts/factory/checks.sh`) run outside the agent as well. Every acceptance criterion must have a real test; requirements/architecture docs must match the plan; Reviewer verifies proof-of-work claims and lists high-impact changes for human attention. Issues found automatically re-trigger Builder.
+- Merge conflicts are resolved automatically when possible: the build loop merges latest `main` before checks/review and hands conflicts to the Builder; `Factory / Sync Conflicts` retries conflicting open implementation PRs from latest `main`. Human approval and merge remain required.
+- Implementation PRs use `Refs #n`; issues stay open through implementation and close automatically when the Implementation PR merges (`Factory / Finalize`).
+- Builder/Reviewer attempts are capped at 3; failures set `factory:blocked` and post clear next steps for human intervention.
 
 ## Repo layout
 
@@ -204,21 +216,22 @@ The factory intentionally works with the built-in `GITHUB_TOKEN`:
 .github/
   ISSUE_TEMPLATE/          # feature.md, bug.md, question.md, config.yml
   workflows/               # factory role workflows + PR gate + conflict sync
-.opencode/agents/          # factory-clarifier, planner, builder, verifier, reviewer, archivist, repair, retro
-.agents/skills/            # OpenSpec 2.x skills (project-scoped)
-openspec/
-  config.yaml              # project context + OpenSpec rules
-  specs/                   # baseline capabilities (add your own specs)
-  changes/                 # active changes and archive/
+.opencode/agents/          # factory-clarifier, planner, builder, reviewer, retro
 scripts/factory/
   build_prompt.py          # role context + instructions from GitHub
-  check_scope.py           # per-role changed-file allowlist
+  check_scope.py           # builder changed-file allowlist
   checks.sh                # project-specific deterministic checks
+  plan_template.md         # plan comment template
+  validate_plan.py         # validates planner output before posting
   state_machine.py         # state list and legal transition table
   validate_state.py        # manual label-change guard and normalization
   set_state.py             # validated exclusive factory state labels
   post_comment.py          # truncated issue/PR comments
   post_status.py           # factory/gate commit status
-  build_loop.py            # Builder/Verifier loop, main sync/conflict resolution, task checks, PR and gate publishing
+  build_loop.py            # Builder/Reviewer loop, main sync/conflict resolution, proof/review comments, PR and gate publishing
   setup-repo.sh            # labels, optional main branch protection, PR permissions
+docs/
+  project-context.md       # project context and conventions for agents
+  requirements/            # living requirements docs
+  architecture.md          # architecture docs
 ```

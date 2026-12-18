@@ -16,7 +16,7 @@ jobs:
       ${{
         contains(format(',{0},{1},', github.repository_owner, vars.FACTORY_APPROVERS), format(',{0},', github.event.sender.login)) &&
         github.event.pull_request.merged == true &&
-        startsWith(github.event.pull_request.head.ref, 'factory/archive/issue-')
+        startsWith(github.event.pull_request.head.ref, 'factory/impl/issue-')
       }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -34,19 +34,15 @@ jobs:
           PR_URL: ${{ github.event.pull_request.html_url }}
         run: |
           set -euo pipefail
-          issue="${HEAD_REF#factory/archive/issue-}"
+          issue="${HEAD_REF#factory/impl/issue-}"
           if ! [[ "$issue" =~ ^[0-9]+$ ]]; then
-            echo "Invalid archive branch name: $HEAD_REF" >&2
+            echo "Invalid implementation branch name: $HEAD_REF" >&2
             exit 1
           fi
           {
             echo "### Factory complete"
             echo
-            echo "Archive PR merged: ${PR_URL}"
-            echo
-            echo "The OpenSpec change is archived and the main specs are updated."
-            echo
-            echo "The issue is labeled \`factory:done\` and closed because the Archive PR merged."
+            echo "Implementation PR merged: ${PR_URL}"
           } > "$RUNNER_TEMP/comment.md"
           gh issue comment "$issue" \
             --repo "$GITHUB_REPOSITORY" \

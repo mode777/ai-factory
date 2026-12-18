@@ -7,6 +7,13 @@ import argparse
 import subprocess
 import sys
 
+FORBIDDEN_PREFIXES = (
+    ".github/",
+    ".opencode/",
+    ".agents/",
+    "scripts/factory/",
+)
+
 
 def run_git(*args: str) -> list[str]:
     result = subprocess.run(
@@ -32,43 +39,15 @@ def changed_files(against: str | None) -> set[str]:
     return files
 
 
-def allowed(role: str, change_id: str, path: str) -> bool:
-    if role == "planner":
-        return path.startswith(f"openspec/changes/{change_id}/")
-
-    if role == "archivist":
-        return (
-            path.startswith("openspec/specs/")
-            or path.startswith("openspec/changes/archive/")
-            or path.startswith(f"openspec/changes/{change_id}/")
-        )
-
+def allowed(role: str, path: str) -> bool:
     if role == "builder":
-        if path.startswith(
-            (
-                ".github/",
-                ".opencode/",
-                ".agents/",
-                "scripts/factory/",
-                "openspec/specs/",
-            )
-        ):
-            return False
-        if path == "openspec/config.yaml":
-            return False
-        if path.startswith("openspec/changes/") and not path.startswith(
-            f"openspec/changes/{change_id}/"
-        ):
-            return False
-        return True
-
+        return not path.startswith(FORBIDDEN_PREFIXES)
     raise SystemExit(f"Unknown role: {role}")
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--role", required=True, choices=["planner", "builder", "archivist"])
-    parser.add_argument("--change-id", required=True)
+    parser.add_argument("--role", required=True, choices=["builder"])
     parser.add_argument("--against", help="Optional base ref, e.g. origin/main, to check committed PR changes")
     args = parser.parse_args()
 
@@ -81,7 +60,7 @@ def main() -> int:
     for path in files:
         print(f"  {path}")
 
-    violations = [path for path in files if not allowed(args.role, args.change_id, path)]
+    violations = [path for path in files if not allowed(args.role, path)]
     if violations:
         print(f"\nOut-of-scope changes for role {args.role}:", file=sys.stderr)
         for path in violations:

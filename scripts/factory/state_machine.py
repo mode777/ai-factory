@@ -9,13 +9,9 @@ STATES = (
     "intake",
     "needs-info",
     "ready",
-    "spec",
-    "spec-review",
-    "spec-change",
+    "plan",
     "build",
-    "verify",
     "review",
-    "archive",
     "blocked",
     "done",
 )
@@ -27,18 +23,14 @@ NON_STATE_LABELS = frozenset({"factory:retrospective"})
 # so idempotent automation can reassert it; done is terminal.
 ALLOWED_TRANSITIONS: dict[str | None, frozenset[str]] = {
     None: frozenset({"intake"}),
-    "intake": frozenset({"intake", "needs-info", "ready", "spec", "blocked"}),
-    "needs-info": frozenset({"intake", "needs-info", "ready", "spec", "blocked"}),
-    "ready": frozenset({"ready", "spec", "blocked"}),
-    "spec": frozenset({"spec", "spec-review", "spec-change", "blocked"}),
-    "spec-review": frozenset({"spec-review", "build", "spec-change", "blocked"}),
-    "spec-change": frozenset({"spec", "spec-change", "blocked"}),
-    "build": frozenset({"build", "review", "spec-change", "blocked"}),
-    "verify": frozenset({"verify", "build", "review", "spec-change", "blocked"}),
-    "review": frozenset({"review", "archive", "build", "spec-change", "blocked"}),
-    "archive": frozenset({"archive", "done", "blocked"}),
+    "intake": frozenset({"intake", "needs-info", "ready", "plan", "blocked"}),
+    "needs-info": frozenset({"intake", "needs-info", "ready", "plan", "blocked"}),
+    "ready": frozenset({"ready", "needs-info", "plan", "blocked"}),
+    "plan": frozenset({"plan", "build", "blocked"}),
+    "build": frozenset({"build", "review", "blocked", "done"}),
+    "review": frozenset({"review", "build", "blocked", "done"}),
     "blocked": frozenset(
-        {"blocked", "intake", "needs-info", "ready", "spec", "build", "archive"}
+        {"blocked", "intake", "needs-info", "ready", "plan", "build", "done"}
     ),
     "done": frozenset(),
 }

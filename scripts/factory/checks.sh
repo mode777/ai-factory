@@ -3,8 +3,8 @@ set -euo pipefail
 
 # Project-specific deterministic checks for the factory.
 #
-# The PR gate runs this script, and the Builder and Verifier are instructed to run
-# it too. Replace or extend the commands below with your project's own tests, lint,
+# The PR gate runs this script, and the Builder is instructed to run it too.
+# Replace or extend the commands below with your project's own tests, lint,
 # and typecheck commands. Keep it non-interactive and safe to rerun.
 #
 # Agents cannot edit this file (see check_scope.py), so only humans change it.

@@ -1,17 +1,11 @@
-name: Factory / Build and Verify
+name: Factory / Build and Review
 
 on:
-  pull_request:
-    types: [closed]
   workflow_dispatch:
     inputs:
-      spec_pr:
-        description: Number of a merged spec PR to rebuild manually (or set issue instead)
-        required: false
-        type: string
       issue:
-        description: Issue number to rebuild manually from its active OpenSpec change
-        required: false
+        description: Issue number to build from its GitHub plan comment
+        required: true
         type: string
 
 permissions:
@@ -21,21 +15,18 @@ permissions:
   statuses: write
 
 concurrency:
-  group: factory-build-${{ github.event.pull_request.number || inputs.spec_pr || inputs.issue }}
+  group: factory-build-${{ inputs.issue }}
   cancel-in-progress: false
 
 jobs:
-  build-verify:
-    name: Builder and Verifier
+  build-review:
+    name: Builder and Reviewer
     if: >-
       ${{
+        github.event_name == 'workflow_dispatch' &&
         (
           contains(format(',{0},{1},', github.repository_owner, vars.FACTORY_APPROVERS), format(',{0},', github.event.sender.login)) ||
-          (github.event_name == 'workflow_dispatch' && github.event.sender.login == 'github-actions[bot]')
-        ) &&
-        (
-          (github.event_name == 'pull_request' && github.event.pull_request.merged == true && startsWith(github.event.pull_request.head.ref, 'factory/spec/issue-')) ||
-          github.event_name == 'workflow_dispatch'
+          github.event.sender.login == 'github-actions[bot]'
         )
       }}
     runs-on: ubuntu-latest
@@ -44,37 +35,16 @@ jobs:
       - name: Resolve issue
         id: guard
         env:
-          GH_TOKEN: ${{ github.token }}
-          EVENT_NAME: ${{ github.event_name }}
-          EVENT_HEAD_REF: ${{ github.event.pull_request.head.ref }}
-          INPUT_PR: ${{ inputs.spec_pr }}
           INPUT_ISSUE: ${{ inputs.issue }}
         run: |
           set -euo pipefail
-          echo "run=false" >> "$GITHUB_OUTPUT"
-          issue=""
-          if [ "$EVENT_NAME" = "pull_request" ]; then
-            issue="${EVENT_HEAD_REF#factory/spec/issue-}"
-          elif [ "$EVENT_NAME" = "workflow_dispatch" ]; then
-            if [ -n "$INPUT_ISSUE" ]; then
-              issue="$INPUT_ISSUE"
-            elif [ -n "$INPUT_PR" ]; then
-              head_ref=$(gh pr view "$INPUT_PR" --repo "$GITHUB_REPOSITORY" --json headRefName --jq .headRefName)
-              issue="${head_ref#factory/spec/issue-}"
-            else
-              echo "Provide either the issue or spec_pr workflow input." >&2
-              exit 1
-            fi
-          fi
-          if ! [[ "$issue" =~ ^[0-9]+$ ]]; then
+          if ! [[ "$INPUT_ISSUE" =~ ^[0-9]+$ ]]; then
             echo "Could not resolve a valid issue number." >&2
             exit 1
           fi
-          echo "issue_number=$issue" >> "$GITHUB_OUTPUT"
-          echo "run=true" >> "$GITHUB_OUTPUT"
+          echo "issue_number=$INPUT_ISSUE" >> "$GITHUB_OUTPUT"
 
       - name: Check out default branch
-        if: ${{ steps.guard.outputs.run == 'true' }}
         uses: actions/checkout@v6
         with:
           ref: ${{ github.event.repository.default_branch }}
@@ -82,17 +52,14 @@ jobs:
           persist-credentials: false
 
       - name: Set up Node.js
-        if: ${{ steps.guard.outputs.run == 'true' }}
         uses: actions/setup-node@v6
         with:
           node-version: 24
 
-      - name: Install OpenCode and OpenSpec CLIs
-        if: ${{ steps.guard.outputs.run == 'true' }}
-        run: npm install --global @opencode/cli@2.5.1 @fission-ai/openspec@2.4.1
+      - name: Install OpenCode CLI
+        run: npm install --global @opencode/cli@2.5.1
 
       - name: Install project dependencies
-        if: ${{ steps.guard.outputs.run == 'true' }}
         # Adjust this step if your project uses a different package manager.
         run: |
           if [[ -f package-lock.json ]]; then
@@ -101,31 +68,10 @@ jobs:
             npm install
           fi
 
-      - name: Resolve OpenSpec change
-        id: context
-        if: ${{ steps.guard.outputs.run == 'true' }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-          ISSUE_NUMBER: ${{ steps.guard.outputs.issue_number }}
-        run: |
-          set -euo pipefail
-          mapfile -t changes < <(
-            find openspec/changes -mindepth 1 -maxdepth 1 -type d -name "issue-${ISSUE_NUMBER}-*" -printf '%f\n' | sort
-          )
-          if [ "${#changes[@]}" -ne 1 ]; then
-            echo "Expected exactly one OpenSpec change for issue #${ISSUE_NUMBER}, found ${#changes[@]}." >&2
-            printf '%s\n' "${changes[@]}" >&2
-            exit 1
-          fi
-          echo "change_id=${changes[0]}" >> "$GITHUB_OUTPUT"
-          echo "branch=factory/impl/issue-${ISSUE_NUMBER}" >> "$GITHUB_OUTPUT"
-
-      - name: Run Builder and Verifier loop
-        if: ${{ steps.guard.outputs.run == 'true' }}
+      - name: Run Builder and Reviewer loop
         env:
           GH_TOKEN: ${{ github.token }}
           OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
           ISSUE_NUMBER: ${{ steps.guard.outputs.issue_number }}
-          CHANGE_ID: ${{ steps.context.outputs.change_id }}
-          BRANCH: ${{ steps.context.outputs.branch }}
+          BRANCH: factory/impl/issue-${{ steps.guard.outputs.issue_number }}
         run: python3 scripts/factory/build_loop.py

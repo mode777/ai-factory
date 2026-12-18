@@ -27,26 +27,45 @@ label() {
 label "factory:intake" "0e8a16" "Maintainer-approved issue; applying this label starts Clarifier intake"
 label "factory:needs-info" "fbca04" "Clarifier posted questions or context; waiting for human input"
 label "factory:ready" "1d76db" "Human approved the clarified scope; planner may start"
-label "factory:spec" "5319e7" "Planner is preparing or revising the OpenSpec spec"
-label "factory:spec-review" "6f42c1" "Spec PR is open at the intent gate"
-label "factory:spec-change" "d93f0b" "Implementation found a plan problem; return to spec gate"
-label "factory:build" "0075ca" "Builder is implementing the merged spec"
-label "factory:verify" "c2e0c6" "Implementation is being verified"
-label "factory:review" "fbca04" "Automated verification passed; awaiting human review and merge"
-label "factory:archive" "006b75" "Implementation merged; archiving the OpenSpec change"
+label "factory:plan" "5319e7" "Planner is preparing the GitHub plan comment"
+label "factory:build" "0075ca" "Builder and Reviewer are implementing and checking the plan"
+label "factory:review" "fbca04" "Automated checks and review passed; awaiting human review and merge"
 label "factory:blocked" "b60205" "Factory needs human intervention"
-label "factory:done" "0e8a16" "Implementation and archive are complete"
+label "factory:done" "0e8a16" "Implementation merged and issue complete"
 label "factory:retrospective" "5319e7" "Weekly AI factory retrospective and improvement suggestions"
 
+# Remove retired factory state labels if they still exist.
+for legacy in factory:spec factory:spec-review factory:spec-change factory:verify factory:archive; do
+  gh label delete "$legacy" --repo "$REPO" --yes >/dev/null 2>&1 || true
+done
+
 if [[ "$PROTECT" == "true" ]]; then
+  existing_contexts=$(gh api \
+    "repos/$REPO/branches/main/protection" \
+    --jq '.required_status_checks.contexts // []' 2>/dev/null || echo '[]')
+  contexts_json=$(python3 - "$existing_contexts" <<'PY'
+import json
+import sys
+
+try:
+    contexts = json.loads(sys.argv[1])
+except ValueError:
+    contexts = []
+if not isinstance(contexts, list):
+    contexts = []
+if "factory/gate" not in contexts:
+    contexts.append("factory/gate")
+print(json.dumps(sorted(contexts)))
+PY
+)
   if gh api \
     --method PUT \
     "repos/$REPO/branches/main/protection" \
-    --input - >/dev/null 2>&1 <<'JSON'
+    --input - >/dev/null 2>&1 <<JSON
 {
   "required_status_checks": {
     "strict": false,
-    "contexts": ["factory/gate"]
+    "contexts": ${contexts_json}
   },
   "enforce_admins": false,
   "required_pull_request_reviews": {
