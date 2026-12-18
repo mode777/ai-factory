@@ -326,6 +326,8 @@ def cleanup_parked_runs() -> None:
     action_required before job conditions are evaluated. The build loop publishes
     the required check statuses directly, so those runs are redundant.
     """
+    if not REPO or not BRANCH:
+        return
     result = gh(
         "run",
         "list",
@@ -345,9 +347,13 @@ def cleanup_parked_runs() -> None:
         return
     try:
         runs = json.loads(result.stdout or "[]")
-    except ValueError:
+    except (TypeError, ValueError):
+        return
+    if not isinstance(runs, list):
         return
     for workflow_run in runs:
+        if not isinstance(workflow_run, dict):
+            continue
         if workflow_run.get("conclusion") != "action_required":
             continue
         run_id = workflow_run.get("databaseId")
@@ -844,6 +850,11 @@ def main() -> int:
         except Exception as report_exc:  # pragma: no cover - best effort reporting
             log(f"Could not report failure cleanly: {report_exc}")
         return 1
+    finally:
+        try:
+            cleanup_parked_runs()
+        except Exception as cleanup_exc:  # pragma: no cover - best effort cleanup
+            log(f"Could not clean up parked workflow runs: {cleanup_exc}")
 
 
 if __name__ == "__main__":
