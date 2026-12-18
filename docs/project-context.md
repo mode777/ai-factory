@@ -17,6 +17,7 @@ Describe what the project does, its users, and its scope boundaries.
 - Living requirements docs live in `docs/requirements/`.
 - Architecture docs live in `docs/architecture.md`.
 - Deterministic project checks live in `scripts/factory/checks.sh`.
+- E2E checks live in `scripts/factory/e2e.sh` and run automatically after checks pass.
 
 ## Conventions and boundaries
 

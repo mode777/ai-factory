@@ -35,6 +35,7 @@ request changes, merge, or call GitHub/network tools.
 
 Rules:
 
+- Deterministic checks and E2E already ran outside this review and passed.
 - Inspect the diff against `origin/main`, relevant files, tests, requirements docs, and
   architecture docs.
 - Verify every Builder proof-of-work claim: requirements written, every code or behavior

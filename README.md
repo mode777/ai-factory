@@ -91,13 +91,15 @@ Builder + Reviewer loop (up to 3 attempts)
    documentation-only changes do not need tests
    Requirements docs and architecture docs updated when called for by the plan
    Deterministic checks run outside the agent
+   E2E runs automatically after checks pass on a conflict-free branch
+   E2E failures ──► automatically re-trigger Builder before human review
    PR gets a proof-of-work comment
    Reviewer checks proof claims + flags high-impact changes
    issues found ──► automatically re-trigger Builder
         │
         ▼
 GATE: Implementation PR (the only human PR gate)
-   required: factory/gate success + human approval + merge
+   required: factory/gate (and E2E check) success + human approval + merge
         ▼
 Finalize ──► factory:done + close issue
 ```
@@ -129,7 +131,7 @@ Role behavior lives in `.opencode/agents/factory-*.md`; the plan template lives 
 | Maintainer applies `factory:intake` | Approved actor check passes; Clarifier runs |
 | `/factory clarify` (approved actor) | Re-run Clarifier while in `intake`, `needs-info`, `ready`, or `blocked` |
 | `/factory ready` or `factory:ready` label (approved actor) | Start Planner; plan is posted as an issue comment and implementation starts automatically |
-| `/factory build` on an issue or implementation PR (approved actor) | Retry the existing implementation branch when the issue is `factory:blocked`, `factory:review`, or `factory:plan`; syncs `main`, resolves conflicts, and reruns checks and review |
+| `/factory build` on an issue or implementation PR (approved actor) | Retry the existing implementation branch when the issue is `factory:blocked`, `factory:review`, or `factory:plan`; syncs `main`, resolves conflicts, and reruns checks, E2E, and review |
 | Issue label `factory:blocked` | Automation stops and posts a **Needs human action** comment; use `/factory clarify` or `/factory ready` for planning blockers, or `/factory build` for implementation blockers |
 
 Triggering roles also require the event sender to be the repository owner or listed in the optional `FACTORY_APPROVERS` repository Actions variable (comma-separated logins, no spaces). GitHub permits users with triage or higher to apply labels; the workflow actor check narrows triggering to the allowlist.
@@ -168,7 +170,7 @@ Every code or behavior acceptance criterion must have at least one test (unit te
 | Workflow | Trigger | Purpose |
 |---|---|---|
 | `.github/workflows/factory-issue.yml` | Issue state labels (`factory:intake`, `factory:ready`, manual `factory:*`) and `/factory clarify`, `/factory ready`, `/factory build` comments | Single issue event router: validates/normalizes state and runs Clarifier, Planner (posts plan and dispatches build), or Builder retry; fallback guard rejects illegal manual state changes |
-| `.github/workflows/factory-build.yml` | `workflow_dispatch` (from Planner or manual approved dispatch) | Builder/Reviewer loop (syncs `main`, resolves conflicts) -> Implementation PR with proof-of-work and review comments |
+| `.github/workflows/factory-build.yml` | `workflow_dispatch` (from Planner or manual approved dispatch) | Builder/Reviewer loop (syncs `main`, resolves conflicts, runs checks then E2E automatically, retries on failure) -> Implementation PR with proof-of-work and review comments |
 | `.github/workflows/factory-sync-conflicts.yml` | Push to `main`, manual dispatch | Detect conflicting open implementation PRs and automatically start a Builder retry |
 | `.github/workflows/factory-finalize.yml` | Merged `factory/impl/issue-*` PR | Mark issue `factory:done` and close it after the Implementation PR merges |
 | `.github/workflows/factory-pr-check.yml` | Human PR updates (`synchronize`/`ready_for_review`), manual dispatch | Deterministic checks + publish `factory/gate` status on PR updates |
@@ -193,7 +195,7 @@ It also enables Actions pull request creation (workflows keep explicit minimal p
 The factory intentionally works with the built-in `GITHUB_TOKEN`:
 
 - Bot-created branches and PRs do not trigger new `pull_request` workflows when `GITHUB_TOKEN` performs the action.
-- Therefore the Build/Review workflow validates first and then publishes the `factory/gate` commit status on the branch head.
+- Therefore the Build/Review workflow validates first (deterministic checks, E2E when configured, and automated review) and then publishes the `factory/gate` and E2E commit statuses on the branch head. E2E failures automatically re-trigger Builder before human review.
 - `factory-pr-check.yml` runs when a human updates a PR (`synchronize` / `ready_for_review`) or on manual `workflow_dispatch`, and republishes `factory/gate` for the new commit. Bot-created PR `opened` events are deliberately not used because GitHub parks those workflow runs for approval (`action_required`). For `factory/impl/*` PRs the check requires the issue to be at `factory:review` and reruns project checks and scope validation; it does not rerun the AI Reviewer after a human push.
 - If you later create a GitHub App, its installation token will trigger normal `pull_request` workflows and you can drop the manual status publication if desired.
 
@@ -206,7 +208,8 @@ The factory intentionally works with the built-in `GITHUB_TOKEN`:
   - Planner, Clarifier, and Retrospective are read-only; Reviewer is read-only and may only inspect git read-only commands.
 - The GitHub token is only passed to wrapper steps, not to OpenCode; the child agent environment is allowlisted to runtime basics plus `OPENCODE_API_KEY`. The model key is still present in the agent process, so treat approved issues and plans as trusted-but-reviewed input; keep the repository private if arbitrary public input could ever reach a shell-enabled role.
 - Branch protection and human approval of the implementation PR are the only human PR gate. Agents can open branches/PRs, comment, and label, but cannot push to `main` or approve/merge.
-- The Reviewer runs in a fresh session automatically after Builder checks pass; deterministic checks (`scripts/factory/checks.sh`) run outside the agent as well. Every code or behavior acceptance criterion must have a real test (documentation-only changes do not need tests); requirements/architecture docs must match the plan; Reviewer verifies proof-of-work claims and lists high-impact changes for human attention. Issues found automatically re-trigger Builder.
+- Deterministic checks (`scripts/factory/checks.sh`) and E2E (`scripts/factory/e2e.sh`, when configured) run outside the agents. E2E runs automatically after checks pass on a conflict-free branch, publishes the configured E2E status only on pass, and failures automatically re-trigger Builder before human review.
+- The Reviewer runs in a fresh session automatically after Builder checks and E2E pass. Every code or behavior acceptance criterion must have a real test (documentation-only changes do not need tests); requirements/architecture docs must match the plan; Reviewer verifies proof-of-work claims and lists high-impact changes for human attention. Issues found automatically re-trigger Builder.
 - Merge conflicts are resolved automatically when possible: the build loop merges latest `main` before checks/review and hands conflicts to the Builder; `Factory / Sync Conflicts` retries conflicting open implementation PRs from latest `main`. Human approval and merge remain required.
 - Implementation PRs use `Refs #n`; issues stay open through implementation and close automatically when the Implementation PR merges (`Factory / Finalize`).
 - Builder/Reviewer attempts are capped at 3; failures set `factory:blocked` and post clear next steps for human intervention.
@@ -222,13 +225,14 @@ scripts/factory/
   build_prompt.py          # role context + instructions from GitHub
   check_scope.py           # builder changed-file allowlist
   checks.sh                # project-specific deterministic checks
+  e2e.sh                   # project-specific E2E checks (run after checks.sh passes)
   plan_template.md         # plan comment template
   validate_plan.py         # validates planner output before posting
   state_machine.py         # state list and legal transition table
   validate_state.py        # manual label-change guard and normalization
   set_state.py             # validated exclusive factory state labels
   post_comment.py          # truncated issue/PR comments
-  post_status.py           # factory/gate commit status
+  post_status.py           # factory/gate and E2E commit statuses
   build_loop.py            # Builder/Reviewer loop, main sync/conflict resolution, proof/review comments, PR and gate publishing
   setup-repo.sh            # labels, optional main branch protection, PR permissions
 docs/

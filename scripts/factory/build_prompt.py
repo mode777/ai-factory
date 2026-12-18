@@ -236,8 +236,11 @@ docs; you do not redesign scope.
   the implemented behavior.
 - When the plan has `Architectural changes to document`, update `docs/architecture.md`
   or the named architecture docs.
-- Run `bash scripts/factory/checks.sh` and fix all failures. Do not leave build
-  artifacts, dependencies, logs, or temporary files in the repo.
+- Run `bash scripts/factory/checks.sh` and fix all failures. The wrapper runs
+  `bash scripts/factory/e2e.sh` automatically after deterministic checks pass on a
+  conflict-free branch and retries implementation with the E2E failure output; you may
+  also run it before finishing when configured. Do not leave build artifacts,
+  dependencies, logs, or temporary files in the repo.
 
 ## Proof of work
 
@@ -262,6 +265,7 @@ heading.
 
 ### Verification
 - `bash scripts/factory/checks.sh`
+- `bash scripts/factory/e2e.sh` (when configured)
 
 ## Hard constraints
 
@@ -289,7 +293,8 @@ GitHub or network commands.
 - Attempt: {attempt}
 - Base branch: `origin/main`. Inspect `git diff origin/main...HEAD`, `git status
   --short`, and relevant files/tests with read/glob/grep.
-- Deterministic checks already ran outside this review and passed; do not rerun them.
+- Deterministic checks and E2E already ran outside this review and passed; do not
+  rerun them.
 
 ## Approved plan
 

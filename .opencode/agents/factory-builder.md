@@ -43,8 +43,11 @@ Rules:
 - Update living `docs/requirements/` docs when the plan lists requirements to change,
   and update `docs/architecture.md` or named architecture docs when the plan lists
   architectural changes to document.
-- Run `bash scripts/factory/checks.sh`; fix failures before finishing. Do not leave
-  build artifacts, logs, or temporary files behind.
+- Run `bash scripts/factory/checks.sh`; fix failures before finishing. The wrapper runs
+  `bash scripts/factory/e2e.sh` automatically after deterministic checks pass on a
+  conflict-free branch and retries implementation with E2E failure output; you may also
+  run it before finishing when configured. Do not leave build artifacts, logs, or
+  temporary files behind.
 - Forbidden paths: `.github/`, `.opencode/`, `.agents/`, and `scripts/factory/`. Do not
   rewrite the approved plan or change scope. If the plan is wrong or blocked, stop and
   explain instead of changing scope.

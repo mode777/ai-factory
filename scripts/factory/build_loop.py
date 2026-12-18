@@ -18,6 +18,7 @@ from pathlib import Path
 
 MAX_ATTEMPTS = 3
 MODEL = os.environ.get("FACTORY_MODEL", "opencode-go/deepseek-v4.1-flash")
+E2E_CONTEXT = os.environ.get("FACTORY_E2E_CONTEXT", "Playwright E2E")
 REPO = os.environ.get("GITHUB_REPOSITORY", "")
 ISSUE_NUMBER = os.environ.get("ISSUE_NUMBER", "")
 BRANCH = os.environ.get("BRANCH", "")
@@ -103,7 +104,13 @@ def set_state(state: str) -> None:
     )
 
 
-def set_status(sha: str, state: str, description: str, pr_number: str = "") -> None:
+def set_status(
+    sha: str,
+    state: str,
+    description: str,
+    pr_number: str = "",
+    context: str = "factory/gate",
+) -> None:
     args = [
         "python3",
         "scripts/factory/post_status.py",
@@ -113,6 +120,8 @@ def set_status(sha: str, state: str, description: str, pr_number: str = "") -> N
         state,
         "--description",
         description,
+        "--context",
+        context,
     ]
     if pr_number:
         args.extend(
@@ -313,6 +322,20 @@ def workflow_run_url() -> str:
 def deterministic_checks() -> tuple[bool, str]:
     result = run(["bash", "scripts/factory/checks.sh"], check=False)
     lines = ["$ bash scripts/factory/checks.sh"]
+    if result.stdout.strip():
+        lines.append(result.stdout.strip())
+    if result.stderr.strip():
+        lines.append(result.stderr.strip())
+    lines.append(f"exit={result.returncode}")
+    return result.returncode == 0, "\n".join(lines).strip()
+
+
+def e2e_checks() -> tuple[bool, str]:
+    script = Path("scripts/factory/e2e.sh")
+    if not script.exists():
+        return True, "No scripts/factory/e2e.sh configured; E2E skipped."
+    result = run(["bash", str(script)], check=False)
+    lines = [f"$ bash {script}"]
     if result.stdout.strip():
         lines.append(result.stdout.strip())
     if result.stderr.strip():
@@ -574,9 +597,34 @@ def main() -> int:
             checks_ok, checks_log = deterministic_checks()
             log(checks_log)
 
-            # Remove any test artifacts before review and the next attempt.
+            # Remove any test artifacts before E2E checks and the next attempt.
             run(["git", "reset", "--hard", "HEAD"], check=False)
             run(["git", "clean", "-fd"], check=False)
+
+            e2e_ok = False
+            e2e_log = "E2E not run; deterministic checks failed."
+            if checks_ok:
+                log(f"=== E2E checks after attempt {attempt} ===")
+                e2e_ok, e2e_log = e2e_checks()
+                log(e2e_log)
+                run(["git", "reset", "--hard", "HEAD"], check=False)
+                run(["git", "clean", "-fd"], check=False)
+                if e2e_ok:
+                    set_status(
+                        head_sha,
+                        "success",
+                        "Playwright E2E passed",
+                        pr_number,
+                        context=E2E_CONTEXT,
+                    )
+                else:
+                    set_status(
+                        head_sha,
+                        "failure",
+                        "Playwright E2E failed",
+                        pr_number,
+                        context=E2E_CONTEXT,
+                    )
 
             proof_text, proof_error = extract_proof(
                 builder_out.read_text(encoding="utf-8", errors="replace")
@@ -585,7 +633,7 @@ def main() -> int:
             review_stdout = ""
             review_stderr = ""
 
-            if checks_ok and proof_text:
+            if checks_ok and e2e_ok and proof_text:
                 pr_comment(pr_number, f"<!-- factory-proof -->\n{proof_text}")
                 proof_path = TEMP / f"proof-{attempt}.md"
                 proof_path.write_text(proof_text + "\n", encoding="utf-8")
@@ -607,18 +655,27 @@ def main() -> int:
                 review_verdict = (
                     parse_review_verdict(review_stdout) if rcode == 0 else f"ERROR({rcode})"
                 )
-                log(f"Reviewer verdict: {review_verdict}; deterministic checks: PASS")
+                log(
+                    f"Reviewer verdict: {review_verdict}; deterministic checks: PASS; E2E: PASS"
+                )
                 review_comment = "<!-- factory-review -->\n### Factory review\n\n"
                 review_comment += review_stdout.strip() or "_No review output was produced._"
                 pr_comment(pr_number, review_comment)
             else:
                 if not checks_ok:
-                    log("Deterministic checks failed; skipping automated review on this attempt.")
-                if proof_text is None:
+                    log("Deterministic checks failed; skipping E2E and review on this attempt.")
+                elif not e2e_ok:
+                    log("E2E checks failed; skipping review and retrying Builder on this attempt.")
+                if checks_ok and e2e_ok and proof_text is None:
                     log(f"Builder proof of work is invalid: {proof_error}")
 
-            if checks_ok and proof_text and review_verdict == "PASS":
-                set_status(head_sha, "success", "Factory checks and review passed", pr_number)
+            if checks_ok and e2e_ok and proof_text and review_verdict == "PASS":
+                set_status(
+                    head_sha,
+                    "success",
+                    "Factory checks, E2E, and review passed",
+                    pr_number,
+                )
                 summary = "\n".join(
                     [
                         f"### Ready for review (#{ISSUE_NUMBER})",
@@ -639,7 +696,7 @@ def main() -> int:
                         [
                             "### Needs human action",
                             "",
-                            "Automated checks and review passed. Human approval is the only gate: review and merge this PR.",
+                            "Automated checks, E2E, and review passed. Human approval is the only gate: review and merge this PR.",
                             "",
                         ]
                     ),
@@ -649,7 +706,7 @@ def main() -> int:
                 return 0
 
             feedback = TEMP / f"feedback-{attempt}.md"
-            parts = [f"Attempt {attempt} did not pass automated checks or review."]
+            parts = [f"Attempt {attempt} did not pass automated checks, E2E, or review."]
             if not checks_ok:
                 parts.extend(
                     [
@@ -661,7 +718,18 @@ def main() -> int:
                         "```",
                     ]
                 )
-            if proof_text is None:
+            elif not e2e_ok:
+                parts.extend(
+                    [
+                        "",
+                        "## E2E checks",
+                        "",
+                        "```text",
+                        e2e_log[-10000:],
+                        "```",
+                    ]
+                )
+            if checks_ok and e2e_ok and proof_text is None:
                 parts.extend(
                     [
                         "",
@@ -695,7 +763,7 @@ def main() -> int:
             if attempt < MAX_ATTEMPTS:
                 set_state("build")
 
-        raise RuntimeError("Checks or review did not pass after the maximum number of attempts")
+        raise RuntimeError("Checks, E2E, or review did not pass after the maximum number of attempts")
 
     except Exception as exc:
         log(f"Build loop failed: {exc}")
