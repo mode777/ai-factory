@@ -7,6 +7,7 @@ set -euo pipefail
 # branch. Keep it non-interactive and safe to rerun.
 #
 # Agents cannot edit this file (see check_scope.py), so only humans change it.
+# See docs/factory-hooks.md for the factory hook contract.
 
 status=0
 

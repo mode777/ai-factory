@@ -31,7 +31,7 @@ For a full worked example (the factory applied to a small todo app), see [mode77
    gh variable set FACTORY_APPROVERS --repo OWNER/REPO --body "alice,bob"
    ```
 
-4. Configure project checks in `scripts/factory/checks.sh` (see below), project context in `docs/project-context.md`, and living requirements/architecture docs in `docs/requirements/` and `docs/architecture.md`.
+4. Configure project hook scripts (`checks.sh`, `e2e.sh`, `post_merge.sh`; see [docs/factory-hooks.md](docs/factory-hooks.md)), project context in `docs/project-context.md`, and living requirements/architecture docs in `docs/requirements/` and `docs/architecture.md`.
 5. Open an issue with the **Factory feature request** or **Factory bug report** form. Opening an issue triggers nothing. A maintainer reviews the issue and applies the `factory:intake` label; only then does the Clarifier run.
 
 ### Adding the factory to an existing repository
@@ -49,19 +49,21 @@ docs/
   architecture.md
 ```
 
-Then replace the project-specific placeholders in `docs/project-context.md`, `docs/requirements/`, `docs/architecture.md`, and `scripts/factory/checks.sh`. Review the workflows for assumptions your repo does not meet (base branch `main`, Node.js 24 for the OpenCode CLI, `OPENCODE_API_KEY` secret). No external spec CLI is required.
+Then replace the project-specific placeholders in `docs/project-context.md`, `docs/requirements/`, `docs/architecture.md`, and the project hook scripts under `scripts/factory/`. Review the workflows for assumptions your repo does not meet (base branch `main`, Node.js 24 for the OpenCode CLI, `OPENCODE_API_KEY` secret). No external spec CLI is required.
 
-## Configure project checks
+## Configure project hook scripts
 
-`scripts/factory/checks.sh` is the single source of truth for deterministic checks (tests, lint, typecheck). It is run by:
+Project-specific behavior lives behind three hooks under `scripts/factory/`. The generic factory calls these hooks so project checks and deployment details stay out of the reusable factory core. Full contracts, examples, and failure behavior are documented in [docs/factory-hooks.md](docs/factory-hooks.md).
 
-- the PR gate (`factory-pr-check.yml`),
-- the Builder/Reviewer loop (`scripts/factory/build_loop.py`), and
-- the Builder and Reviewer agents (via their prompts).
+| Hook | Purpose | Called by |
+|---|---|---|
+| `checks.sh` | Deterministic tests, lint, typecheck, build | PR gate, Builder/Reviewer loop, Builder prompt |
+| `e2e.sh` | Project E2E checks after checks pass on a conflict-free branch | Builder/Reviewer loop before Reviewer/human review |
+| `post_merge.sh` | Project post-merge actions such as dispatching a deploy workflow | `Factory / Auto Merge` after merge |
 
-Keep it fast, non-interactive, and safe to rerun. Agents are blocked from editing it, so a human must approve changes to the checks. By default it runs `npm test` and `npm run lint` when those scripts exist in `package.json`; add your project's commands for other languages instead.
+Hook scripts are trusted maintainer code and are blocked from Builder edits by `check_scope.py`. Keep them non-interactive, idempotent, and safe to rerun; use exit code `0` for pass and non-zero for failure. Only `post_merge.sh` should dispatch follow-up GitHub workflows (for example `gh workflow run deploy.yml --repo "$GITHUB_REPOSITORY" --ref main`); it receives the merged PR number as `$1`.
 
-The PR check and build workflows install npm dependencies automatically when `package-lock.json` or `package.json` exists at the repository root. Adjust the "Install project dependencies" steps for other package managers.
+By default `checks.sh` and `e2e.sh` auto-detect npm `test`/`lint` and `e2e` scripts when present; replace or extend them for your project's stack. The PR check and build workflows install npm dependencies automatically when `package-lock.json` or `package.json` exists at the repository root. Install any E2E browser/runtime dependencies in those workflows too. Adjust the "Install project dependencies" and E2E install steps for other package managers.
 
 ## How the factory flows
 
@@ -242,6 +244,7 @@ scripts/factory/
   setup-repo.sh            # labels, optional main branch protection, PR permissions
 docs/
   project-context.md       # project context and conventions for agents
+  factory-hooks.md         # hook script contracts and customization guide
   requirements/            # living requirements docs
   architecture.md          # architecture docs
 ```

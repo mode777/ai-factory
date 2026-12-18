@@ -2,6 +2,7 @@
 set -euo pipefail
 
 # Project-specific post-merge actions for auto-merged factory PRs.
+# See docs/factory-hooks.md for the factory hook contract.
 #
 # Events created by GITHUB_TOKEN merges do not trigger new push workflows.
 # Add project deployment dispatches here when needed, for example:

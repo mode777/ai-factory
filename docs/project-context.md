@@ -18,6 +18,9 @@ Describe what the project does, its users, and its scope boundaries.
 - Architecture docs live in `docs/architecture.md`.
 - Deterministic project checks live in `scripts/factory/checks.sh`.
 - E2E checks live in `scripts/factory/e2e.sh` and run automatically after checks pass.
+- Project post-merge actions (for example dispatching a deploy workflow) live in
+  `scripts/factory/post_merge.sh`.
+- Hook contracts are documented in `docs/factory-hooks.md`.
 
 ## Conventions and boundaries
 
